@@ -230,7 +230,10 @@
         <div class="pt-4">
           <div class="px-3 mb-1.5 flex items-center justify-between">
             <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-500">Playlists</span>
-            <button onclick="openCreatePlaylistModal()" title="New Playlist" class="text-xs font-bold text-[#FA243C] hover:underline">+ New</button>
+            <div class="flex items-center gap-2">
+              <button onclick="openImportPlaylistModal()" title="Import Playlist from Link or Code" class="text-[11px] font-bold text-emerald-400 hover:underline">Import</button>
+              <button onclick="openCreatePlaylistModal()" title="New Playlist" class="text-xs font-bold text-[#FA243C] hover:underline">+ New</button>
+            </div>
           </div>
           <div id="sidebar-playlist-list" class="space-y-0.5"></div>
         </div>
@@ -700,162 +703,218 @@
     </div>
   </div>
 
-  <!-- Admin Sign In Modal -->
-  <div id="admin-login-modal" class="fixed inset-0 z-[300] hidden items-center justify-center bg-black/80 backdrop-blur-md p-4">
-    <div class="bg-[#1B1B22] border border-white/12 rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4">
+  <!-- Import Playlist Modal (From Another User or Browser) -->
+  <div id="import-playlist-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 backdrop-blur-md p-4">
+    <div class="bg-[#1B1B22] border border-white/12 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
       <div class="flex items-center justify-between">
-        <div class="flex items-center gap-2.5">
-          <div class="w-8 h-8 rounded-xl bg-[#FA243C]/20 border border-[#FA243C]/35 text-[#FA243C] flex items-center justify-center">
-            <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
-              <path fill-rule="evenodd" d="M12 1.5a5.25 5.25 0 00-5.25 5.25v3a3 3 0 00-3 3v6.75a3 3 0 003 3h10.5a3 3 0 003-3v-6.75a3 3 0 00-3-3v-3c0-2.9-2.35-5.25-5.25-5.25zm3.75 8.25v-3a3.75 3.75 0 10-7.5 0v3h7.5z" clip-rule="evenodd"/>
-            </svg>
-          </div>
-          <h3 class="text-lg font-extrabold text-white">Admin Sign In</h3>
+        <div>
+          <h3 class="text-lg font-extrabold text-white">Import Playlist</h3>
+          <p class="text-[11px] text-neutral-400">Paste a shared playlist link or playlist code from another user or browser</p>
         </div>
-        <button onclick="closeAdminLoginModal()" class="text-neutral-400 hover:text-white p-1.5 rounded-full hover:bg-white/10 transition">
+        <button onclick="closeImportPlaylistModal()" class="text-neutral-400 hover:text-white p-1.5 rounded-full hover:bg-white/10 transition">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
-      <p class="text-xs text-neutral-300 leading-relaxed">
-        Sign in with your administrator credentials to generate single-device unlock keys or manage albums.
-      </p>
+
+      <div class="space-y-2">
+        <label for="import-playlist-input" class="block text-xs font-semibold text-neutral-300">Playlist Link, Share Code, or JSON</label>
+        <textarea id="import-playlist-input" rows="3" placeholder="Paste https://...?share=playlist&pl=... or TUNES-PL-... code here"
+          oninput="previewIncomingPlaylistImport()"
+          class="w-full bg-black/45 border border-white/15 focus:border-[#FA243C] rounded-2xl px-3.5 py-2.5 text-xs font-mono text-white placeholder-neutral-500 outline-none transition resize-none"></textarea>
+        <p id="import-playlist-error" class="hidden text-xs font-medium text-[#FA243C]"></p>
+      </div>
+
+      <div id="import-playlist-preview-box" class="hidden rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-1">
+        <div class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">Ready to Import</div>
+        <div id="import-preview-name" class="text-sm font-extrabold text-white truncate"></div>
+        <div id="import-preview-meta" class="text-xs text-neutral-300"></div>
+      </div>
+
+      <div class="flex items-center justify-between gap-2 pt-1">
+        <button type="button" onclick="pasteFromClipboardToImport()" class="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-neutral-200 transition">
+          Paste from Clipboard
+        </button>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="closeImportPlaylistModal()" class="px-4 py-2 rounded-xl text-xs font-semibold text-neutral-300 hover:bg-white/10 transition">Cancel</button>
+          <button type="button" onclick="confirmImportPlaylistFromModal()" class="px-5 py-2 rounded-xl text-xs font-extrabold bg-[#FA243C] hover:bg-[#E01E34] text-white shadow-lg shadow-[#FA243C]/25 transition">
+            Import Playlist
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin Login Modal (Rendered above Device Gate z-[250]) -->
+  <div id="admin-login-modal" class="fixed inset-0 z-[250] hidden items-center justify-center bg-black/85 backdrop-blur-md p-4">
+    <div class="bg-[#1B1B22] border border-white/15 rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between">
+        <div>
+          <div class="text-[10px] font-extrabold uppercase tracking-widest text-[#FA243C]">ADMINISTRATOR ACCESS</div>
+          <h3 class="text-lg font-extrabold text-white mt-0.5">Admin Sign In</h3>
+        </div>
+        <button type="button" onclick="closeAdminLoginModal()" class="text-neutral-400 hover:text-white p-1.5 rounded-full hover:bg-white/10 transition">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+
       <div class="space-y-3">
         <div>
-          <label class="block text-xs font-semibold text-neutral-300 mb-1.5">Username</label>
-          <input id="admin-username-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Enter username" onkeydown="if(event.key==='Enter') submitAdminLogin()"
+          <label for="admin-username-input" class="block text-xs font-semibold text-neutral-300 mb-1">Admin Username</label>
+          <input id="admin-username-input" type="text" autocomplete="username" placeholder="Enter admin username"
+            onkeydown="if(event.key==='Enter') document.getElementById('admin-password-input')?.focus()"
             class="w-full bg-black/45 border border-white/15 focus:border-[#FA243C] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-neutral-500 outline-none transition" />
         </div>
         <div>
-          <label class="block text-xs font-semibold text-neutral-300 mb-1.5">Password</label>
-          <input id="admin-password-input" type="password" autocomplete="new-password" placeholder="••••••••••••" onkeydown="if(event.key==='Enter') submitAdminLogin()"
+          <label for="admin-password-input" class="block text-xs font-semibold text-neutral-300 mb-1">Admin Password</label>
+          <input id="admin-password-input" type="password" autocomplete="current-password" placeholder="Enter admin password"
+            onkeydown="if(event.key==='Enter') submitAdminLogin()"
             class="w-full bg-black/45 border border-white/15 focus:border-[#FA243C] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-neutral-500 outline-none transition" />
         </div>
         <p id="admin-login-error" class="hidden text-xs font-medium text-[#FA243C]"></p>
       </div>
+
       <div class="flex items-center justify-end gap-2 pt-2">
-        <button onclick="closeAdminLoginModal()" class="px-4 py-2 rounded-xl text-xs font-semibold text-neutral-300 hover:bg-white/10 transition">Cancel</button>
-        <button onclick="submitAdminLogin()" class="px-5 py-2.5 rounded-xl text-xs font-bold bg-[#FA243C] hover:bg-[#E01E34] text-white shadow-lg shadow-[#FA243C]/25 transition">Sign In</button>
+        <button type="button" onclick="closeAdminLoginModal()" class="px-4 py-2 rounded-xl text-xs font-semibold text-neutral-300 hover:bg-white/10 transition">Cancel</button>
+        <button type="button" onclick="submitAdminLogin()" class="px-5 py-2.5 rounded-xl text-xs font-extrabold bg-[#FA243C] hover:bg-[#E01E34] text-white shadow-lg shadow-[#FA243C]/25 transition">
+          Sign In
+        </button>
       </div>
     </div>
   </div>
 
-  <!-- Add Archive.org Album Modal (Admin Only) -->
-  <div id="add-album-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-    <div class="bg-[#1B1B22] border border-white/10 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+  <!-- Admin Settings & Single-Device Key Generator Modal -->
+  <div id="admin-settings-modal" class="fixed inset-0 z-[250] hidden items-center justify-center bg-black/85 backdrop-blur-md p-4 overflow-y-auto">
+    <div class="bg-[#1B1B22] border border-white/15 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5 my-auto">
       <div class="flex items-center justify-between">
-        <h3 class="text-lg font-bold text-white">Add Archive.org Album</h3>
-        <button onclick="closeAddAlbumModal()" class="text-neutral-400 hover:text-white p-1">
+        <div>
+          <div class="text-[10px] font-extrabold uppercase tracking-widest text-emerald-400">ADMIN CONSOLE</div>
+          <h3 class="text-lg font-extrabold text-white mt-0.5">Device Keys &amp; Catalog</h3>
+        </div>
+        <button type="button" onclick="closeAdminSettingsModal()" class="text-neutral-400 hover:text-white p-1.5 rounded-full hover:bg-white/10 transition">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <!-- Generate Single-Device Unlock Key -->
+      <div class="rounded-2xl bg-black/40 border border-white/10 p-4 space-y-3">
+        <div class="text-xs font-extrabold text-white">Generate Single-Device Unlock Key</div>
+        <p class="text-[11px] text-neutral-400 leading-relaxed">
+          Enter a user's <strong class="text-neutral-200">Device Request Code</strong> (e.g. <code class="text-white">TS-XXXX-XX</code>) to issue an Unlock Key bound exclusively to their browser.
+        </p>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input id="admin-target-device-code" type="text" placeholder="TS-XXXX-XX"
+            class="sm:col-span-2 bg-[#121218] border border-white/15 focus:border-[#FA243C] rounded-xl px-3 py-2 text-xs font-mono text-white uppercase outline-none" />
+          <select id="admin-key-expiry-days"
+            class="bg-[#121218] border border-white/15 focus:border-[#FA243C] rounded-xl px-2.5 py-2 text-xs text-white outline-none">
+            <option value="30">30 Days</option>
+            <option value="90">90 Days</option>
+            <option value="365">1 Year</option>
+            <option value="0">Permanent</option>
+          </select>
+        </div>
+        <button type="button" onclick="generateDeviceUnlockKeyForAdmin()"
+          class="w-full py-2.5 rounded-xl bg-[#FA243C] hover:bg-[#E01E34] text-white text-xs font-extrabold transition">
+          Generate Unlock Key
+        </button>
+        <div id="admin-generated-key-box" class="hidden rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 flex items-center justify-between gap-2">
+          <code id="admin-generated-key-value" class="text-xs font-mono font-bold text-emerald-300 select-all break-all"></code>
+          <button type="button" onclick="copyGeneratedUnlockKey()" class="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 text-[11px] font-bold shrink-0">
+            Copy
+          </button>
+        </div>
+      </div>
+
+      <!-- Admin Catalog Actions -->
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/10">
+        <button type="button" onclick="closeAdminSettingsModal(); openAddAlbumModal();" class="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white transition">
+          + Add Archive Album
+        </button>
+        <button type="button" onclick="restoreHiddenAlbums()" class="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-neutral-300 transition">
+          Restore Hidden Albums
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin Add Archive.org Album Modal -->
+  <div id="add-album-modal" class="fixed inset-0 z-[250] hidden items-center justify-center bg-black/85 backdrop-blur-md p-4">
+    <div class="bg-[#1B1B22] border border-white/15 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between">
+        <div>
+          <div class="text-[10px] font-extrabold uppercase tracking-widest text-[#FA243C]">CATALOG SYNC</div>
+          <h3 class="text-lg font-extrabold text-white mt-0.5">Add Archive.org Album</h3>
+        </div>
+        <button type="button" onclick="closeAddAlbumModal()" class="text-neutral-400 hover:text-white p-1.5 rounded-full hover:bg-white/10 transition">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="space-y-3">
-        <input id="input-archive-id" type="text" placeholder="Archive.org URL or Identifier"
-          class="w-full bg-black/40 border border-white/15 focus:border-[#FA243C] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-neutral-500 outline-none transition" />
-        <div class="grid grid-cols-2 gap-3">
-          <input id="input-album-title" type="text" placeholder="Custom Title (Optional)"
-            class="w-full bg-black/40 border border-white/15 focus:border-[#FA243C] rounded-xl px-3 py-2 text-xs text-white placeholder-neutral-500 outline-none transition" />
-          <input id="input-album-artist" type="text" value="A.R. Rahman"
-            class="w-full bg-black/40 border border-white/15 focus:border-[#FA243C] rounded-xl px-3 py-2 text-xs text-white placeholder-neutral-500 outline-none transition" />
+        <div>
+          <label for="input-archive-id" class="block text-xs font-semibold text-neutral-300 mb-1">Archive.org Identifier or URL</label>
+          <input id="input-archive-id" type="text" placeholder="e.g. ARRTamilFlac or https://archive.org/details/..."
+            class="w-full bg-black/45 border border-white/15 focus:border-[#FA243C] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-neutral-500 outline-none" />
+        </div>
+        <div>
+          <label for="input-album-artist" class="block text-xs font-semibold text-neutral-300 mb-1">Composer / Maestro</label>
+          <select id="input-album-artist"
+            class="w-full bg-[#121218] border border-white/15 focus:border-[#FA243C] rounded-xl px-3.5 py-2.5 text-sm text-white outline-none">
+            <option value="A.R. Rahman">A.R. Rahman</option>
+            <option value="Anirudh Ravichander">Anirudh Ravichander</option>
+            <option value="Bharadwaj">Bharadwaj</option>
+            <option value="D. Imman">D. Imman</option>
+            <option value="Darbuka Siva">Darbuka Siva</option>
+            <option value="Deva">Deva</option>
+            <option value="G.V.Prakash">G.V.Prakash</option>
+            <option value="Govind Vasantha">Govind Vasantha</option>
+            <option value="Harris Jayaraj">Harris Jayaraj</option>
+            <option value="Hesham Abdul Wahab">Hesham Abdul Wahab</option>
+            <option value="Ilayaraja">Ilayaraja</option>
+            <option value="Nivas K. Prasanna">Nivas K. Prasanna</option>
+            <option value="Sai Abhyankkar">Sai Abhyankkar</option>
+            <option value="Santhosh Narayanan">Santhosh Narayanan</option>
+            <option value="Sean Roldan">Sean Roldan</option>
+            <option value="Sushin Shyam">Sushin Shyam</option>
+            <option value="Vidyasagar">Vidyasagar</option>
+            <option value="Vishnu Vijay">Vishnu Vijay</option>
+            <option value="Yuvan Shankar Raja">Yuvan Shankar Raja</option>
+          </select>
         </div>
       </div>
       <div class="flex items-center justify-end gap-2 pt-2">
-        <button onclick="closeAddAlbumModal()" class="px-4 py-2 rounded-xl text-xs font-semibold text-neutral-300 hover:bg-white/10 transition">Cancel</button>
-        <button onclick="submitNewAlbum()" class="px-5 py-2 rounded-xl text-xs font-bold bg-[#FA243C] hover:bg-[#E01E34] text-white">Add Album</button>
+        <button type="button" onclick="closeAddAlbumModal()" class="px-4 py-2 rounded-xl text-xs font-semibold text-neutral-300 hover:bg-white/10 transition">Cancel</button>
+        <button type="button" onclick="submitNewAlbum()" class="px-5 py-2.5 rounded-xl text-xs font-extrabold bg-[#FA243C] hover:bg-[#E01E34] text-white shadow-lg transition">
+          Sync Album
+        </button>
       </div>
     </div>
   </div>
 
-  <!-- Admin Settings Modal -->
-  <div id="admin-settings-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-    <div class="bg-[#1B1B22] border border-white/10 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+  <!-- Rich Share Card Modal -->
+  <div id="share-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 backdrop-blur-md p-4">
+    <div class="bg-[#1B1B22] border border-white/12 rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4">
       <div class="flex items-center justify-between">
-        <h3 class="text-lg font-bold text-white">Admin Settings &amp; Device Keys</h3>
-        <button onclick="closeAdminSettingsModal()" class="text-neutral-400 hover:text-white p-1">
+        <h3 id="share-modal-heading" class="text-base font-extrabold text-white">Share</h3>
+        <button type="button" onclick="closeShareModal()" class="text-neutral-400 hover:text-white p-1.5 rounded-full hover:bg-white/10 transition">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
-      <div class="rounded-2xl bg-black/35 border border-white/10 p-4 space-y-2.5">
-        <div class="text-[11px] font-bold uppercase tracking-wider text-[#FA243C]">Single-Device Unlock Key Generator</div>
-        <div class="grid grid-cols-3 gap-2">
-          <input id="admin-target-device-code" type="text" placeholder="TS-XXXX-XX" class="col-span-2 bg-black/50 border border-white/15 rounded-xl px-3 py-2 text-xs font-mono text-white outline-none uppercase" />
-          <select id="admin-key-expiry-days" class="bg-black/50 border border-white/15 rounded-xl px-2 py-2 text-xs text-white outline-none">
-            <option value="0">Permanent</option>
-            <option value="30" selected>30 Days</option>
-          </select>
-        </div>
-        <button onclick="generateDeviceUnlockKeyForAdmin()" class="w-full py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold">Generate Key</button>
-        <div id="admin-generated-key-box" class="hidden rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-2.5 flex items-center justify-between gap-2">
-          <code id="admin-generated-key-value" class="text-xs font-mono font-bold text-emerald-300 select-all"></code>
-          <button onclick="copyGeneratedUnlockKey()" class="px-2 py-1 rounded bg-emerald-500/20 text-[11px] font-bold text-emerald-200">Copy</button>
+      <div class="rounded-2xl bg-gradient-to-br from-[#2B121E] to-[#121218] border border-white/10 p-4 flex items-center gap-3.5">
+        <img id="share-preview-art" src="" onerror="this.src=window.FALLBACK_COVER_ART" class="w-16 h-16 rounded-xl object-cover shrink-0 shadow-lg" />
+        <div class="min-w-0 flex-1">
+          <span id="share-card-type-pill" class="text-[9px] font-extrabold uppercase tracking-widest text-[#FA243C]">SONG</span>
+          <div id="share-preview-title" class="text-sm font-extrabold text-white truncate mt-0.5"></div>
+          <div id="share-preview-subtitle" class="text-xs text-neutral-300 truncate"></div>
+          <div id="share-preview-meta" class="text-[10px] text-neutral-400 truncate mt-0.5"></div>
         </div>
       </div>
-      <div class="flex items-center justify-between pt-2">
-        <button onclick="restoreHiddenAlbums()" class="text-xs font-semibold text-neutral-400 hover:text-white underline">Restore Deleted Albums</button>
-        <button onclick="closeAdminSettingsModal()" class="px-4 py-2 rounded-xl text-xs font-bold bg-[#FA243C] text-white">Done</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Rich Social Share & Download Share Card Modal -->
-  <div id="share-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 backdrop-blur-md p-4 overflow-y-auto">
-    <div class="bg-[#1B1B22] border border-white/12 rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 my-auto">
-      <div class="flex items-center justify-between">
-        <div>
-          <h3 id="share-modal-heading" class="text-base font-extrabold text-white">Share</h3>
-          <p class="text-[11px] text-neutral-400">Download custom Share Card or copy link</p>
-        </div>
-        <button onclick="closeShareModal()" class="text-neutral-400 hover:text-white p-1.5 rounded-full hover:bg-white/10 transition">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
-        </button>
-      </div>
-
-      <div class="rounded-2xl bg-gradient-to-br from-[#2B121D] via-[#15141C] to-[#0E0E13] border border-white/15 p-5 shadow-xl relative overflow-hidden">
-        <div class="absolute -top-12 -right-12 w-36 h-36 rounded-full bg-[#FA243C]/20 blur-2xl pointer-events-none"></div>
-        <div class="flex items-center justify-between mb-3.5">
-          <div class="flex items-center gap-2">
-            <span class="w-5 h-5 rounded-md bg-[#FA243C] text-white flex items-center justify-center text-[10px] font-black">♪</span>
-            <span class="text-xs font-black tracking-tight text-white">tune-S</span>
-          </div>
-          <span id="share-card-type-pill" class="px-2 py-0.5 rounded-full bg-white/10 text-[9px] font-extrabold uppercase tracking-widest text-[#FF7A90]">SONG</span>
-        </div>
-
-        <div class="flex items-center gap-4">
-          <img id="share-preview-art" src="" onerror="this.src=window.FALLBACK_COVER_ART"
-            class="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover border border-white/15 shadow-lg shrink-0" />
-          <div class="min-w-0 flex-1">
-            <div id="share-preview-title" class="text-sm sm:text-base font-extrabold text-white line-clamp-2 leading-snug"></div>
-            <div id="share-preview-subtitle" class="text-xs font-medium text-neutral-300 truncate mt-1"></div>
-            <div id="share-preview-meta" class="text-[10px] font-bold uppercase tracking-wider text-[#FA243C] mt-2">Lossless • Hi-Fi Audio</div>
-          </div>
-        </div>
-      </div>
-
       <canvas id="share-card-canvas" width="1080" height="1350" class="hidden"></canvas>
-
-      <div class="space-y-2.5 pt-1">
-        <button onclick="downloadShareCardImage()"
-          class="w-full py-3 rounded-xl bg-gradient-to-r from-[#FA243C] to-[#FF4D67] hover:opacity-95 active:scale-[0.99] text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-lg shadow-[#FA243C]/25 transition">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V3"/>
-          </svg>
-          <span>Download Share Card (PNG)</span>
-        </button>
-
-        <div class="grid grid-cols-2 gap-2.5">
-          <button onclick="triggerNativeSystemShare()" class="py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition">
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
-            </svg>
-            <span>Share Link...</span>
-          </button>
-          <button onclick="copyShareLinkToClipboard()" class="py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition">
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/>
-            </svg>
-            <span>Copy Link</span>
-          </button>
-        </div>
+      <div class="grid grid-cols-2 gap-2">
+        <button type="button" onclick="copyShareLinkToClipboard()" class="py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white transition">Copy Link</button>
+        <button type="button" onclick="downloadShareCardImage()" class="py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white transition">Save Card PNG</button>
       </div>
+      <button type="button" onclick="triggerNativeSystemShare()" class="w-full py-2.5 rounded-xl bg-[#FA243C] hover:bg-[#E01E34] text-xs font-extrabold text-white shadow-lg transition">
+        Share Now
+      </button>
     </div>
   </div>
 
@@ -1533,14 +1592,233 @@
       if (ev) ev.stopPropagation();
       const pl = state.playlists.find(p => p.id === plId);
       if (!pl) return;
+      const shareUrl = buildPortablePlaylistShareUrl(pl);
       openShareModal({
         type: 'PLAYLIST',
         title: pl.name,
-        subtitle: 'tune-S Curated Playlist',
-        meta: `${pl.tracks.length} Songs`,
+        subtitle: 'tune-S Portable Playlist',
+        meta: `${pl.tracks.length} Songs • Importable on Any Browser`,
         cover: pl.tracks[0]?.cover || FALLBACK_COVER_ART,
-        shareUrl: `${window.location.origin}${window.location.pathname}?share=playlist&id=${encodeURIComponent(pl.id)}`
+        shareUrl
       });
+    }
+
+    // ==========================================
+    // Cross-User / Cross-Browser Playlist Encoding & Importing
+    // ==========================================
+    function encodePlaylistPortableCode(pl) {
+      try {
+        const compactTracks = (pl.tracks || []).slice(0, 120).map(tr => ({
+          i: tr.id || '',
+          t: tr.title || 'Track',
+          a: tr.artist || 'tune-S',
+          b: tr.albumTitle || '',
+          ai: tr.albumId || '',
+          ar: tr.artistId || '',
+          u: tr.url || '',
+          au: tr.altUrl || '',
+          c: isValidRealCoverUrl(tr.cover) ? tr.cover : '',
+          d: tr.duration || 0,
+          cd: tr.codec || 'FLAC',
+          sr: tr.sampleRateKhz || '',
+          bd: tr.bitDepth || ''
+        })).filter(x => x.u);
+
+        const payload = { v: 1, n: pl.name || 'Shared Playlist', s: compactTracks };
+        const bytes = new TextEncoder().encode(JSON.stringify(payload));
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        const b64url = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        return `TUNES-PL-${b64url}`;
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function buildPortablePlaylistShareUrl(pl) {
+      const code = encodePlaylistPortableCode(pl);
+      const base = `${window.location.origin}${window.location.pathname}`;
+      if (!code) return `${base}?share=playlist&id=${encodeURIComponent(pl.id)}`;
+      return `${base}?share=playlist&pl=${encodeURIComponent(code)}`;
+    }
+
+    function decodePortablePlaylistPayload(rawInput) {
+      const text = String(rawInput || '').trim();
+      if (!text) return null;
+
+      let token = text;
+      if (text.includes('pl=')) {
+        try {
+          const urlObj = new URL(text.startsWith('http') ? text : `https://tunes.local/?${text.replace(/^\?/, '')}`);
+          token = urlObj.searchParams.get('pl') || text;
+        } catch (e) {
+          const m = text.match(/[?&]pl=([^&#\s]+)/);
+          if (m) token = decodeURIComponent(m[1]);
+        }
+      }
+
+      if (token.startsWith('{')) {
+        const parsedJson = JSON.parse(token);
+        if (parsedJson && Array.isArray(parsedJson.tracks)) {
+          return {
+            name: String(parsedJson.name || 'Imported Playlist').trim(),
+            tracks: parsedJson.tracks.filter(t => t && t.url)
+          };
+        }
+      }
+
+      const b64part = token.startsWith('TUNES-PL-') ? token.slice('TUNES-PL-'.length) : token;
+      let b64 = b64part.replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const payload = JSON.parse(new TextDecoder().decode(bytes));
+      if (!payload || !Array.isArray(payload.s)) return null;
+
+      const hydratedTracks = payload.s.map((item, idx) => {
+        const existingAlbumTrack = item.i
+          ? state.albums.flatMap(a => a.tracks || []).find(t => t.id === item.i)
+          : null;
+        if (existingAlbumTrack) return existingAlbumTrack;
+
+        const coverUrl = isValidRealCoverUrl(item.c)
+          ? item.c
+          : generateTypographicCover(item.b || item.t || 'Playlist', item.a || 'tune-S');
+
+        return {
+          id: item.i || `imported-tr-${Date.now()}-${idx}`,
+          albumId: item.ai || '',
+          albumTitle: item.b || 'Imported Collection',
+          artistId: item.ar || '',
+          artist: item.a || 'tune-S',
+          cover: coverUrl,
+          title: item.t || `Track ${idx + 1}`,
+          duration: Number(item.d) || 0,
+          codec: item.cd || 'FLAC',
+          sampleRateKhz: item.sr || '',
+          bitDepth: item.bd || '',
+          url: item.u,
+          altUrl: item.au || item.u,
+          formatBadge: buildCompactFormatBadge(item.cd || 'FLAC', item.sr || '', item.bd || '')
+        };
+      }).filter(t => t.url);
+
+      return {
+        name: String(payload.n || 'Imported Playlist').trim(),
+        tracks: hydratedTracks
+      };
+    }
+
+    function openImportPlaylistModal(prefillValue = '') {
+      const modal = document.getElementById('import-playlist-modal');
+      const inp = document.getElementById('import-playlist-input');
+      const err = document.getElementById('import-playlist-error');
+      const preview = document.getElementById('import-playlist-preview-box');
+      if (inp) inp.value = prefillValue;
+      err?.classList.add('hidden');
+      preview?.classList.add('hidden');
+      modal?.classList.remove('hidden');
+      modal?.classList.add('flex');
+      if (prefillValue) previewIncomingPlaylistImport();
+      else setTimeout(() => inp?.focus(), 60);
+    }
+
+    function closeImportPlaylistModal() {
+      const modal = document.getElementById('import-playlist-modal');
+      modal?.classList.add('hidden');
+      modal?.classList.remove('flex');
+    }
+
+    async function pasteFromClipboardToImport() {
+      const inp = document.getElementById('import-playlist-input');
+      try {
+        if (navigator.clipboard && navigator.clipboard.readText) {
+          const clip = await navigator.clipboard.readText();
+          if (clip && inp) {
+            inp.value = clip.trim();
+            previewIncomingPlaylistImport();
+            return;
+          }
+        }
+      } catch (e) {}
+      inp?.focus();
+      showToast('Press Ctrl+V / Paste inside the box');
+    }
+
+    function previewIncomingPlaylistImport() {
+      const raw = document.getElementById('import-playlist-input')?.value || '';
+      const err = document.getElementById('import-playlist-error');
+      const preview = document.getElementById('import-playlist-preview-box');
+      if (!raw.trim()) {
+        err?.classList.add('hidden');
+        preview?.classList.add('hidden');
+        return null;
+      }
+      try {
+        const decoded = decodePortablePlaylistPayload(raw);
+        if (!decoded || !decoded.tracks.length) {
+          if (err) {
+            err.textContent = 'No valid playlist tracks found in that link or code.';
+            err.classList.remove('hidden');
+          }
+          preview?.classList.add('hidden');
+          return null;
+        }
+        err?.classList.add('hidden');
+        preview?.classList.remove('hidden');
+        document.getElementById('import-preview-name').textContent = decoded.name;
+        document.getElementById('import-preview-meta').textContent = `${decoded.tracks.length} songs ready to save to this browser`;
+        return decoded;
+      } catch (e) {
+        if (err) {
+          err.textContent = 'Invalid playlist link or code. Ask the sender to click Share on their playlist and Copy Link.';
+          err.classList.remove('hidden');
+        }
+        preview?.classList.add('hidden');
+        return null;
+      }
+    }
+
+    function confirmImportPlaylistFromModal() {
+      const decoded = previewIncomingPlaylistImport();
+      if (!decoded) return;
+      importDecodedPlaylistIntoLibrary(decoded);
+      closeImportPlaylistModal();
+    }
+
+    function importDecodedPlaylistIntoLibrary(decoded, stripUrlParam = false) {
+      if (!decoded || !decoded.tracks?.length) return null;
+      const baseName = decoded.name || 'Imported Playlist';
+      const existsSameName = state.playlists.some(p => p.name.toLowerCase() === baseName.toLowerCase());
+      const finalName = existsSameName ? `${baseName} (Imported)` : baseName;
+
+      const newPl = {
+        id: `pl-${Date.now()}`,
+        name: finalName,
+        tracks: decoded.tracks
+      };
+      state.playlists.push(newPl);
+      savePlaylistsToStorage();
+      renderSidebarPlaylists();
+      switchView('playlist', newPl.id);
+      showToast(`Imported "${finalName}" (${newPl.tracks.length} songs)!`);
+
+      if (stripUrlParam) {
+        try {
+          const cleanUrl = `${window.location.origin}${window.location.pathname}`;
+          window.history.replaceState({}, '', cleanUrl);
+        } catch (e) {}
+      }
+      return newPl;
+    }
+
+    function copyPlaylistCodeToClipboard(plId) {
+      const pl = state.playlists.find(p => p.id === plId);
+      if (!pl) return;
+      const code = encodePlaylistPortableCode(pl);
+      if (!code) return showToast('Could not generate playlist code.');
+      copyPlainText(code, 'Playlist code copied! Paste in Import on any browser.');
     }
 
     function openShareModal(payload) {
@@ -2141,9 +2419,15 @@
           const params = new URLSearchParams(window.location.search);
           const shareType = params.get('share');
           const shareId = params.get('id');
+          const encodedPlaylistParam = params.get('pl');
           if (shareType === 'album' && shareId) {
             state.currentView = 'album';
             state.selectedAlbumId = shareId;
+          } else if (shareType === 'playlist' && encodedPlaylistParam) {
+            const decodedPl = decodePortablePlaylistPayload(encodedPlaylistParam);
+            if (decodedPl && decodedPl.tracks.length) {
+              importDecodedPlaylistIntoLibrary(decodedPl, true);
+            }
           }
           const roomParam = params.get('room');
           if (roomParam) {
@@ -2409,7 +2693,37 @@
     function loadAlbumsFromStorage() {
       try {
         const parsed = JSON.parse(safeStorageGet(STORAGE_KEY, '[]'));
-        if (Array.isArray(parsed)) state.albums = parsed.filter(a => !state.hiddenAlbumIds.includes(a.id));
+        if (Array.isArray(parsed)) {
+          const validLosslessAlbums = [];
+          let pruned = false;
+
+          parsed.forEach(alb => {
+            if (!alb || state.hiddenAlbumIds.includes(alb.id)) return;
+            const rawTracks = Array.isArray(alb.tracks) ? alb.tracks : [];
+            const hasM4a = rawTracks.some(t =>
+              String(t?.codec || '').toUpperCase() === 'M4A' ||
+              /\.m4a(\?|$)/i.test(String(t?.filename || t?.url || ''))
+            );
+            if (hasM4a) {
+              pruned = true;
+              return;
+            }
+            const losslessTracks = rawTracks.filter(t => {
+              const c = String(t?.codec || '').toUpperCase();
+              const u = String(t?.filename || t?.url || '');
+              return c === 'FLAC' || c === 'WAV' || /\.(flac|wav)(\?|$)/i.test(u);
+            });
+            if (!losslessTracks.length) {
+              pruned = true;
+              return;
+            }
+            if (losslessTracks.length !== rawTracks.length) pruned = true;
+            validLosslessAlbums.push({ ...alb, tracks: losslessTracks });
+          });
+
+          state.albums = validLosslessAlbums;
+          if (pruned) saveAlbumsToStorage();
+        }
       } catch (e) { state.albums = []; }
     }
 
@@ -2514,21 +2828,33 @@
         data.files.forEach(file => {
           if (!file.name) return;
           const lower = file.name.toLowerCase();
-          const isAudio = ['.mp3', '.m4a', '.flac', '.wav', '.ogg'].some(ext => lower.endsWith(ext));
+          const isLossless = ['.flac', '.wav'].some(ext => lower.endsWith(ext));
+          const isM4a = lower.endsWith('.m4a');
           const isImg = /\.(jpg|jpeg|png|webp)$/i.test(lower) && !lower.includes('spectrogram') && !lower.includes('thumb');
           const parts = file.name.split('/');
           const folder = parts.length > 1 ? parts[0] : 'Albums';
           if (parts.length === 1 && isImg) rootImages.push(file);
-          if (!subfolderMap.has(folder)) subfolderMap.set(folder, { files: [], images: [] });
-          if (isAudio) subfolderMap.get(folder).files.push(file);
+          if (!subfolderMap.has(folder)) subfolderMap.set(folder, { files: [], images: [], hasM4a: false });
+          if (isM4a) subfolderMap.get(folder).hasM4a = true;
+          else if (isLossless) subfolderMap.get(folder).files.push(file);
           else if (isImg) subfolderMap.get(folder).images.push(file);
         });
 
         let changed = false;
         for (const [folderName, group] of subfolderMap.entries()) {
-          if (!group.files.length) continue;
           const albumTitle = formatDisplayAlbumTitle(folderName === 'Albums' && data.metadata?.title ? data.metadata.title : folderName);
           const albumId = `${identifier}::${folderName.toLowerCase().replace(/[^a-z0-9]/g, '-')}`;
+
+          // Remove or skip any album folder containing .m4a files or lacking lossless .flac/.wav files
+          if (group.hasM4a || !group.files.length) {
+            const existingIdx = state.albums.findIndex(a => a.id === albumId);
+            if (existingIdx !== -1) {
+              state.albums.splice(existingIdx, 1);
+              changed = true;
+            }
+            continue;
+          }
+
           if (state.hiddenAlbumIds.includes(albumId) || state.albums.some(a => a.id === albumId)) continue;
 
           const imgPool = group.images.length > 0 ? group.images : rootImages;
@@ -2542,7 +2868,8 @@
           group.files.forEach(file => {
             const baseName = file.name.replace(/\.[^/.]+$/, '');
             const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
-            const score = ext === '.flac' ? 5 : (ext === '.mp3' ? 4 : (ext === '.m4a' ? 3 : 1));
+            if (ext !== '.flac' && ext !== '.wav') return;
+            const score = ext === '.flac' ? 5 : 4;
             const parsedDur = parseDuration(file.length);
             const fileSizeBytes = parseInt(file.size, 10) || 0;
             const rawSr = parseInt(file.sample_rate || file.samplerate || file['sample-rate'], 10) || 0;
@@ -2550,14 +2877,11 @@
             const sampleRateKhz = rawSr > 0 ? formatSampleRateKhz(rawSr) : '';
             const bitDepth = rawBits > 0 ? `${rawBits}bit` : '';
             const existingEntry = trackMap.get(baseName);
-            const mp3SiblingUrl = ext === '.mp3'
-              ? `https://archive.org/download/${encodeURIComponent(identifier)}/${encodeURIComponent(file.name).replace(/%2F/g, '/')}`
-              : (existingEntry?.mp3Url || `https://archive.org/download/${encodeURIComponent(identifier)}/${encodeURIComponent(baseName + '.mp3').replace(/%2F/g, '/')}`);
+            const streamUrl = `https://archive.org/download/${encodeURIComponent(identifier)}/${encodeURIComponent(file.name).replace(/%2F/g, '/')}`;
 
             if (!existingEntry || score > existingEntry.score) {
               trackMap.set(baseName, {
                 score,
-                mp3Url: mp3SiblingUrl,
                 track: {
                   id: `${albumId}::${file.name}`,
                   albumId,
@@ -2572,8 +2896,8 @@
                   codec: ext.replace('.', '').toUpperCase(),
                   sampleRateKhz,
                   bitDepth,
-                  url: `https://archive.org/download/${encodeURIComponent(identifier)}/${encodeURIComponent(file.name).replace(/%2F/g, '/')}`,
-                  altUrl: mp3SiblingUrl,
+                  url: streamUrl,
+                  altUrl: '',
                   formatBadge: buildCompactFormatBadge(ext.replace('.', '').toUpperCase(), sampleRateKhz, bitDepth)
                 }
               });
@@ -2581,6 +2905,7 @@
           });
 
           const tracks = Array.from(trackMap.values()).map((v, idx) => ({ ...v.track, index: idx + 1 }));
+          if (!tracks.length) continue;
           const yearMatch = folderName.match(/\b(199\d|20[0-2]\d)\b/);
           state.albums.push({
             id: albumId,
@@ -2967,6 +3292,7 @@
             <div class="flex flex-wrap items-center gap-2">
               <button onclick="openLibraryView()" class="px-4 py-2 rounded-full bg-[#FA243C] text-white text-xs font-bold shadow">Albums (${state.albums.length})</button>
               <button onclick="switchView('all-songs')" class="px-4 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-neutral-200 text-xs font-bold transition">Songs (${totalTracksCount})</button>
+              <button onclick="openImportPlaylistModal()" class="px-4 py-2 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-bold transition">Import Playlist</button>
               <button onclick="openCreatePlaylistModal()" class="px-4 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-neutral-200 text-xs font-bold transition">+ New Playlist</button>
             </div>
           </div>
@@ -3157,13 +3483,13 @@
               <button onclick="switchView('artist', '${alb.artistId}')" class="text-base font-bold text-[#FA243C] hover:underline">${escapeHtml(alb.artist)}</button>
               <div class="text-xs text-neutral-400">${escapeHtml(alb.year || '2026')} • ${alb.tracks.length} Songs</div>
               <div class="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 pt-3">
-                <button onclick="${isAlbumPlaying ? 'togglePlayPause()' : 'playTrackFromList(window.__currentAlbumTracks, 0)'}"
-                  class="px-6 py-2.5 rounded-full bg-[#FA243C] hover:bg-[#E01E34] text-white text-xs font-extrabold shadow-lg">
-                  ${isAlbumPlaying ? '❚❚ Pause' : '▶ Play'}
-                </button>
-                <button onclick="playTrackFromList(shuffleArray(window.__currentAlbumTracks), 0)" class="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Shuffle</button>
-                <button onclick="shareAlbum('${alb.id}', event)" class="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Share</button>
-              </div>
+            <button onclick="toggleAlbumPlayback('${alb.id}')"
+              class="px-6 py-2.5 rounded-full bg-[#FA243C] hover:bg-[#E01E34] text-white text-xs font-extrabold shadow-lg">
+              ${isAlbumPlaying ? '❚❚ Pause' : '▶ Play'}
+            </button>
+            <button onclick="playAlbumShuffled('${alb.id}')" class="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Shuffle</button>
+            <button onclick="shareAlbum('${alb.id}', event)" class="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Share</button>
+          </div>
             </div>
           </div>
           <div class="luxury-card rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
@@ -3196,6 +3522,27 @@
       if (alb && alb.tracks.length) playTrackFromList(alb.tracks, 0);
     }
 
+    function toggleAlbumPlayback(albumId) {
+      const alb = state.albums.find(a => a.id === albumId);
+      if (!alb || !alb.tracks.length) return;
+      const isAlbumPlaying = state.isPlaying && alb.tracks.some(t => isTrackCurrentlyActive(t));
+      if (isAlbumPlaying) togglePlayPause();
+      else playTrackFromList(alb.tracks, 0);
+    }
+
+    function playAlbumShuffled(albumId) {
+      const alb = state.albums.find(a => a.id === albumId);
+      if (alb && alb.tracks.length) playTrackFromList(shuffleArray(alb.tracks), 0);
+    }
+
+    function togglePlaylistPlayback(playlistId) {
+      const pl = state.playlists.find(p => p.id === playlistId);
+      if (!pl || !pl.tracks.length) return;
+      const isPlaylistPlaying = state.isPlaying && pl.tracks.some(t => isTrackCurrentlyActive(t));
+      if (isPlaylistPlaying) togglePlayPause();
+      else playTrackFromList(pl.tracks, 0);
+    }
+
     function renderPlaylistDetailView(container) {
       const pl = state.playlists.find(p => p.id === state.selectedPlaylistId);
       if (!pl) return switchView('home');
@@ -3211,11 +3558,12 @@
               <p class="text-xs text-neutral-400 mt-0.5">${pl.tracks.length} Songs</p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <button onclick="${isPlaylistPlaying ? 'togglePlayPause()' : 'playTrackFromList(window.__currentPlaylistTracks, 0)'}"
+              <button onclick="togglePlaylistPlayback('${pl.id}')"
                 class="px-5 py-2.5 rounded-full bg-[#FA243C] hover:bg-[#E01E34] text-white text-xs font-extrabold shadow-lg transition">
                 ${isPlaylistPlaying ? '❚❚ Pause' : '▶ Play'}
               </button>
-              <button onclick="sharePlaylist('${pl.id}', event)" class="px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Share</button>
+              <button onclick="sharePlaylist('${pl.id}', event)" class="px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Share Link</button>
+              <button onclick="copyPlaylistCodeToClipboard('${pl.id}')" class="px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Copy Code</button>
               <button onclick="openRenamePlaylistModal('${pl.id}')" class="px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Rename</button>
             </div>
           </div>
