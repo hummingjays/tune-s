@@ -148,8 +148,8 @@
       </button>
 
       <div class="pt-3 border-t border-white/10 space-y-2">
-        <button type="button" onclick="openAdminBypassFromGate()"
-          class="text-xs font-semibold text-neutral-300 hover:text-white transition leading-relaxed">
+        <button type="button" id="gate-admin-signin-trigger" onclick="openAdminBypassFromGate(event)"
+          class="w-full py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] active:scale-[0.99] text-xs font-semibold text-neutral-200 hover:text-white transition leading-relaxed cursor-pointer">
           Admin on a new device? Sign in with Admin Credentials →
         </button>
         <div class="text-[11px] font-medium tracking-wide text-neutral-500">
@@ -703,13 +703,13 @@
     </div>
   </div>
 
-  <!-- Import Playlist Modal (From Another User or Browser) -->
+  <!-- Import Playlist Modal (From Another User, Browser, Spotify, Apple Music, or YouTube Music) -->
   <div id="import-playlist-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 backdrop-blur-md p-4">
     <div class="bg-[#1B1B22] border border-white/12 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
       <div class="flex items-center justify-between">
         <div>
           <h3 class="text-lg font-extrabold text-white">Import Playlist</h3>
-          <p class="text-[11px] text-neutral-400">Paste a shared playlist link or playlist code from another user or browser</p>
+          <p class="text-[11px] text-neutral-400">Import from Spotify, Apple Music, YouTube Music, or a tune-S share link</p>
         </div>
         <button onclick="closeImportPlaylistModal()" class="text-neutral-400 hover:text-white p-1.5 rounded-full hover:bg-white/10 transition">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
@@ -717,17 +717,28 @@
       </div>
 
       <div class="space-y-2">
-        <label for="import-playlist-input" class="block text-xs font-semibold text-neutral-300">Playlist Link, Share Code, or JSON</label>
-        <textarea id="import-playlist-input" rows="3" placeholder="Paste https://...?share=playlist&pl=... or TUNES-PL-... code here"
+        <label for="import-playlist-name-input" class="block text-xs font-semibold text-neutral-300">Playlist Name (Optional)</label>
+        <input id="import-playlist-name-input" type="text" placeholder="Auto-detected or type custom name..."
+          class="w-full bg-black/45 border border-white/15 focus:border-[#FA243C] rounded-xl px-3.5 py-2 text-xs text-white placeholder-neutral-500 outline-none transition" />
+      </div>
+
+      <div class="space-y-2">
+        <label for="import-playlist-input" class="block text-xs font-semibold text-neutral-300">Spotify / Apple Music / YouTube Music Link, CSV, or Song List</label>
+        <textarea id="import-playlist-input" rows="4" placeholder="Paste Spotify / Apple Music / YouTube Music playlist URL, exported CSV, or lines like:&#10;Munbe Vaa - Sillunu Oru Kaadhal&#10;Vaseegara - Minnale&#10;or a tune-S share link..."
           oninput="previewIncomingPlaylistImport()"
           class="w-full bg-black/45 border border-white/15 focus:border-[#FA243C] rounded-2xl px-3.5 py-2.5 text-xs font-mono text-white placeholder-neutral-500 outline-none transition resize-none"></textarea>
+        <div id="import-playlist-status" class="hidden text-[11px] font-medium text-amber-300"></div>
         <p id="import-playlist-error" class="hidden text-xs font-medium text-[#FA243C]"></p>
       </div>
 
-      <div id="import-playlist-preview-box" class="hidden rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-1">
-        <div class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">Ready to Import</div>
+      <div id="import-playlist-preview-box" class="hidden rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span id="import-preview-source-badge" class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">Ready to Import</span>
+          <span id="import-preview-match-ratio" class="text-[10px] font-bold text-neutral-300"></span>
+        </div>
         <div id="import-preview-name" class="text-sm font-extrabold text-white truncate"></div>
         <div id="import-preview-meta" class="text-xs text-neutral-300"></div>
+        <div id="import-preview-tracks-list" class="max-h-28 overflow-y-auto space-y-1 pt-1 border-t border-white/10 text-[11px] text-neutral-300"></div>
       </div>
 
       <div class="flex items-center justify-between gap-2 pt-1">
@@ -1016,6 +1027,15 @@
     let homeTop10SongsCache = [];
     let currentSharePayload = null;
     let pendingRenamePlaylistId = null;
+    let cachedResolvedImportPayload = null;
+    let importPreviewDebounceTimer = null;
+    let playlistEditState = {
+      active: false,
+      playlistId: null,
+      draftName: '',
+      draftTracks: [],
+      songSearchQuery: ''
+    };
 
     const state = {
       albums: [],
@@ -1713,10 +1733,15 @@
     function openImportPlaylistModal(prefillValue = '') {
       const modal = document.getElementById('import-playlist-modal');
       const inp = document.getElementById('import-playlist-input');
+      const nameInp = document.getElementById('import-playlist-name-input');
       const err = document.getElementById('import-playlist-error');
+      const statusEl = document.getElementById('import-playlist-status');
       const preview = document.getElementById('import-playlist-preview-box');
+      cachedResolvedImportPayload = null;
       if (inp) inp.value = prefillValue;
+      if (nameInp) nameInp.value = '';
       err?.classList.add('hidden');
+      statusEl?.classList.add('hidden');
       preview?.classList.add('hidden');
       modal?.classList.remove('hidden');
       modal?.classList.add('flex');
@@ -1746,44 +1771,268 @@
       showToast('Press Ctrl+V / Paste inside the box');
     }
 
-    function previewIncomingPlaylistImport() {
-      const raw = document.getElementById('import-playlist-input')?.value || '';
-      const err = document.getElementById('import-playlist-error');
-      const preview = document.getElementById('import-playlist-preview-box');
-      if (!raw.trim()) {
-        err?.classList.add('hidden');
-        preview?.classList.add('hidden');
-        return null;
-      }
-      try {
-        const decoded = decodePortablePlaylistPayload(raw);
-        if (!decoded || !decoded.tracks.length) {
-          if (err) {
-            err.textContent = 'No valid playlist tracks found in that link or code.';
-            err.classList.remove('hidden');
+    // Match an external song entry (title + optional album / artist) against tune-S catalog
+    function matchExternalSongInCatalog(candidateTitle, candidateAlbum = '', candidateArtist = '') {
+      const allTracks = state.albums.flatMap(a => a.tracks || []);
+      if (!allTracks.length) return null;
+
+      const cleanTitle = normalizeSearchText(cleanTrackTitle(candidateTitle || ''));
+      const cleanAlbum = normalizeSearchText(formatDisplayAlbumTitle(candidateAlbum || ''));
+      const cleanArtist = normalizeSearchText(candidateArtist || '');
+      if (!cleanTitle && !cleanAlbum) return null;
+
+      let bestTrack = null;
+      let bestScore = 0;
+
+      for (const tr of allTracks) {
+        const trTitle = normalizeSearchText(tr.title || '');
+        const trAlbum = normalizeSearchText(tr.albumTitle || '');
+        const trArtist = normalizeSearchText(tr.artist || '');
+        let score = 0;
+
+        if (cleanTitle) {
+          if (trTitle === cleanTitle) score += 100;
+          else if (cleanTitle.length >= 4 && (trTitle.includes(cleanTitle) || cleanTitle.includes(trTitle))) score += 65;
+          else {
+            const titleTokens = cleanTitle.split(' ').filter(w => w.length >= 3);
+            if (titleTokens.length) {
+              const hitCount = titleTokens.filter(tok => trTitle.includes(tok)).length;
+              if (hitCount === titleTokens.length) score += 55;
+              else if (hitCount > 0 && hitCount / titleTokens.length >= 0.6) score += 35;
+            }
           }
-          preview?.classList.add('hidden');
-          return null;
         }
-        err?.classList.add('hidden');
-        preview?.classList.remove('hidden');
-        document.getElementById('import-preview-name').textContent = decoded.name;
-        document.getElementById('import-preview-meta').textContent = `${decoded.tracks.length} songs ready to save to this browser`;
-        return decoded;
-      } catch (e) {
-        if (err) {
-          err.textContent = 'Invalid playlist link or code. Ask the sender to click Share on their playlist and Copy Link.';
-          err.classList.remove('hidden');
+
+        if (cleanAlbum) {
+          if (trAlbum === cleanAlbum) score += 80;
+          else if (cleanAlbum.length >= 4 && (trAlbum.includes(cleanAlbum) || cleanAlbum.includes(trAlbum))) score += 50;
+          else {
+            const albumTokens = cleanAlbum.split(' ').filter(w => w.length >= 3);
+            if (albumTokens.length && albumTokens.every(tok => trAlbum.includes(tok))) score += 42;
+          }
         }
-        preview?.classList.add('hidden');
-        return null;
+
+        if (cleanArtist && (trArtist.includes(cleanArtist) || cleanArtist.includes(trArtist))) {
+          score += 20;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestTrack = tr;
+        }
       }
+
+      return bestScore >= 50 ? bestTrack : null;
     }
 
-    function confirmImportPlaylistFromModal() {
-      const decoded = previewIncomingPlaylistImport();
-      if (!decoded) return;
-      importDecodedPlaylistIntoLibrary(decoded);
+    function parseExternalTracklistText(rawText) {
+      const lines = String(rawText || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const entries = [];
+
+      for (const line of lines) {
+        if (/^https?:\/\//i.test(line)) continue;
+        if (/^(track\s*name|song\s*name|title)\s*,/i.test(line)) continue;
+
+        // CSV line support (e.g., Exportify / Soundiiz / TuneMyMusic CSV: Track Name, Artist Name, Album Name)
+        if (line.includes(',') && (line.match(/,/g) || []).length >= 2) {
+          const cols = line.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map(c => c.replace(/^"|"$/g, '').trim());
+          if (cols[0]) {
+            entries.push({ title: cols[0], artist: cols[1] || '', album: cols[2] || '' });
+            continue;
+          }
+        }
+
+        // Numbered prefix removal ("1. Song - Album" or "01) Song — Artist")
+        const stripped = line.replace(/^\d+[\.\)\-\s]+/, '').trim();
+        const parts = stripped.split(/\s+(?:-|–|—|\|)\s+/);
+        if (parts.length >= 3) {
+          entries.push({ title: parts[0], album: parts[1], artist: parts[2] });
+        } else if (parts.length === 2) {
+          entries.push({ title: parts[0], album: parts[1], artist: parts[1] });
+        } else if (stripped.length >= 2) {
+          entries.push({ title: stripped, album: stripped, artist: '' });
+        }
+      }
+
+      return entries;
+    }
+
+    async function resolveExternalStreamingPlaylist(rawInput) {
+      const text = String(rawInput || '').trim();
+      const urlMatch = text.match(/https?:\/\/[^\s]+/i);
+      const targetUrl = urlMatch ? urlMatch[0] : '';
+
+      let sourceLabel = 'External Tracklist';
+      if (/open\.spotify\.com|spotify:/i.test(text)) sourceLabel = 'Spotify';
+      else if (/music\.apple\.com/i.test(text)) sourceLabel = 'Apple Music';
+      else if (/music\.youtube\.com|youtube\.com\/playlist|youtu\.be/i.test(text)) sourceLabel = 'YouTube Music';
+
+      let detectedPlaylistName = '';
+      const extractedEntries = parseExternalTracklistText(text);
+
+      if (targetUrl && sourceLabel !== 'External Tracklist') {
+        // Attempt lightweight public metadata fetch (oEmbed / public page) when CORS permits
+        try {
+          if (sourceLabel === 'Spotify' || sourceLabel === 'YouTube Music') {
+            const oembedEndpoint = sourceLabel === 'Spotify'
+              ? `https://open.spotify.com/oembed?url=${encodeURIComponent(targetUrl)}`
+              : `https://www.youtube.com/oembed?url=${encodeURIComponent(targetUrl)}&format=json`;
+            const res = await fetch(oembedEndpoint);
+            if (res.ok) {
+              const meta = await res.json();
+              if (meta?.title) detectedPlaylistName = String(meta.title).trim();
+            }
+          }
+        } catch (e) {}
+
+        // Also extract readable slug from Apple Music / Spotify / YouTube URLs if present
+        if (!detectedPlaylistName) {
+          const appleSlug = targetUrl.match(/music\.apple\.com\/[^/]+\/playlist\/([^/]+)/i);
+          if (appleSlug && appleSlug[1]) {
+            detectedPlaylistName = decodeURIComponent(appleSlug[1]).replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+          }
+        }
+
+        // Try fetching public playlist page HTML if browser/proxy allows it to extract track/album titles
+        try {
+          const pageRes = await fetch(targetUrl);
+          if (pageRes.ok) {
+            const html = await pageRes.text();
+            const titleTag = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+            if (titleTag && titleTag[1] && !detectedPlaylistName) {
+              detectedPlaylistName = titleTag[1].replace(/\s*[-|•]\s*(Spotify|Apple Music|YouTube Music).*$/i, '').trim();
+            }
+            const metaSongs = [...html.matchAll(/content="([^"]+)"\s+name="music:song"/gi)].map(m => m[1]);
+            const ogDesc = html.match(/property="og:description"\s+content="([^"]+)"/i);
+            if (ogDesc && ogDesc[1] && extractedEntries.length === 0) {
+              ogDesc[1].split(/[·•,;]/).map(s => s.trim()).filter(s => s.length > 2).forEach(item => {
+                extractedEntries.push({ title: item, album: item, artist: '' });
+              });
+            }
+            metaSongs.forEach(s => extractedEntries.push({ title: s, album: s, artist: '' }));
+          }
+        } catch (e) {}
+      }
+
+      // If user pasted a URL that has no inline song list and CORS blocked scraping, match playlist title against album names as a smart fallback
+      if (!extractedEntries.length && detectedPlaylistName) {
+        const albumMatchTracks = state.albums
+          .filter(a => matchesSearchQuery(a.title, normalizeSearchText(detectedPlaylistName).split(' ').filter(Boolean)))
+          .flatMap(a => a.tracks || []);
+        if (albumMatchTracks.length) {
+          return {
+            name: detectedPlaylistName,
+            tracks: albumMatchTracks,
+            sourceLabel,
+            totalCandidates: albumMatchTracks.length,
+            matchedCount: albumMatchTracks.length
+          };
+        }
+      }
+
+      const matchedTracks = [];
+      const seenIds = new Set();
+      for (const entry of extractedEntries) {
+        const found = matchExternalSongInCatalog(entry.title, entry.album, entry.artist);
+        if (found && !seenIds.has(found.id)) {
+          seenIds.add(found.id);
+          matchedTracks.push(found);
+        }
+      }
+
+      return {
+        name: detectedPlaylistName || `${sourceLabel} Import`,
+        tracks: matchedTracks,
+        sourceLabel,
+        totalCandidates: extractedEntries.length,
+        matchedCount: matchedTracks.length
+      };
+    }
+
+    function previewIncomingPlaylistImport() {
+      clearTimeout(importPreviewDebounceTimer);
+      importPreviewDebounceTimer = setTimeout(() => {
+        runPreviewIncomingPlaylistImport();
+      }, 220);
+    }
+
+    async function runPreviewIncomingPlaylistImport() {
+      const raw = document.getElementById('import-playlist-input')?.value || '';
+      const customName = (document.getElementById('import-playlist-name-input')?.value || '').trim();
+      const err = document.getElementById('import-playlist-error');
+      const statusEl = document.getElementById('import-playlist-status');
+      const preview = document.getElementById('import-playlist-preview-box');
+      cachedResolvedImportPayload = null;
+
+      if (!raw.trim()) {
+        err?.classList.add('hidden');
+        statusEl?.classList.add('hidden');
+        preview?.classList.add('hidden');
+        return null;
+      }
+
+      // 1. First try native tune-S portable link / code / JSON
+      try {
+        const decoded = decodePortablePlaylistPayload(raw);
+        if (decoded && decoded.tracks.length) {
+          if (customName) decoded.name = customName;
+          cachedResolvedImportPayload = decoded;
+          err?.classList.add('hidden');
+          statusEl?.classList.add('hidden');
+          preview?.classList.remove('hidden');
+          document.getElementById('import-preview-source-badge').textContent = 'tune-S Share Link';
+          document.getElementById('import-preview-match-ratio').textContent = `${decoded.tracks.length}/${decoded.tracks.length} matched`;
+          document.getElementById('import-preview-name').textContent = decoded.name;
+          document.getElementById('import-preview-meta').textContent = `${decoded.tracks.length} songs ready to save to this browser`;
+          document.getElementById('import-preview-tracks-list').innerHTML = decoded.tracks.slice(0, 8)
+            .map(t => `<div class="truncate">• ${escapeHtml(t.title)} <span class="text-neutral-500">(${escapeHtml(t.albumTitle)})</span></div>`).join('');
+          return decoded;
+        }
+      } catch (e) {}
+
+      // 2. Otherwise parse & match from Spotify, Apple Music, YouTube Music, CSV, or pasted tracklist
+      if (statusEl) {
+        statusEl.textContent = 'Matching songs & albums against tune-S catalog...';
+        statusEl.classList.remove('hidden');
+      }
+      err?.classList.add('hidden');
+
+      const resolved = await resolveExternalStreamingPlaylist(raw);
+      statusEl?.classList.add('hidden');
+
+      if (!resolved || !resolved.tracks.length) {
+        preview?.classList.add('hidden');
+        if (err) {
+          const isStreamingLinkOnly = /open\.spotify\.com|music\.apple\.com|music\.youtube\.com|youtube\.com\/playlist/i.test(raw) && resolved.totalCandidates === 0;
+          err.textContent = isStreamingLinkOnly
+            ? `${resolved?.sourceLabel || 'Streaming'} blocks direct browser scraping of private/external playlist tracks. Paste the song/album names (one per line, e.g. "Munbe Vaa - Sillunu Oru Kaadhal") or an exported CSV to match and import!`
+            : 'No matching songs or albums found in the tune-S catalog. Try pasting "Song Name - Album Name" lines.';
+          err.classList.remove('hidden');
+        }
+        return null;
+      }
+
+      if (customName) resolved.name = customName;
+      cachedResolvedImportPayload = resolved;
+      err?.classList.add('hidden');
+      preview?.classList.remove('hidden');
+      document.getElementById('import-preview-source-badge').textContent = `${resolved.sourceLabel} Match`;
+      document.getElementById('import-preview-match-ratio').textContent = resolved.totalCandidates > 0
+        ? `${resolved.matchedCount}/${resolved.totalCandidates} matched`
+        : `${resolved.matchedCount} matched`;
+      document.getElementById('import-preview-name').textContent = resolved.name;
+      document.getElementById('import-preview-meta').textContent = `${resolved.tracks.length} lossless catalog tracks matched by song/album name`;
+      document.getElementById('import-preview-tracks-list').innerHTML = resolved.tracks.slice(0, 10)
+        .map(t => `<div class="truncate">✓ ${escapeHtml(t.title)} <span class="text-neutral-500">— ${escapeHtml(t.albumTitle)}</span></div>`).join('');
+      return resolved;
+    }
+
+    async function confirmImportPlaylistFromModal() {
+      const customName = (document.getElementById('import-playlist-name-input')?.value || '').trim();
+      const resolved = cachedResolvedImportPayload || await runPreviewIncomingPlaylistImport();
+      if (!resolved || !resolved.tracks?.length) return;
+      if (customName) resolved.name = customName;
+      importDecodedPlaylistIntoLibrary(resolved);
       closeImportPlaylistModal();
     }
 
@@ -2544,7 +2793,11 @@
       showToast('Browser unlocked!');
     }
 
-    function openAdminBypassFromGate() {
+    function openAdminBypassFromGate(ev) {
+      if (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
       openAdminLoginModal();
     }
 
@@ -2593,35 +2846,41 @@
       if (userEl) userEl.value = '';
       if (passEl) passEl.value = '';
       errEl?.classList.add('hidden');
-      modal?.classList.remove('hidden');
-      modal?.classList.add('flex');
+      if (modal) {
+        modal.style.zIndex = '300';
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+      }
       setTimeout(() => userEl?.focus(), 60);
     }
 
     function closeAdminLoginModal() {
       const modal = document.getElementById('admin-login-modal');
-      modal?.classList.add('hidden');
-      modal?.classList.remove('flex');
+      if (modal) {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      }
     }
 
     function submitAdminLogin() {
-      const u = (document.getElementById('admin-username-input')?.value || '').trim();
-      const p = document.getElementById('admin-password-input')?.value || '';
+      const userVal = (document.getElementById('admin-username-input')?.value || '').trim();
+      const passVal = (document.getElementById('admin-password-input')?.value || '').trim();
+      const errEl = document.getElementById('admin-login-error');
       const creds = getAdminCredentials();
-      const err = document.getElementById('admin-login-error');
-      if (u === creds.username && p === creds.password) {
-        err?.classList.add('hidden');
+
+      if (userVal === creds.username && passVal === creds.password) {
+        errEl?.classList.add('hidden');
         state.isAdmin = true;
         safeStorageSet(ADMIN_SESSION_KEY, 'true');
         updateAdminUI();
-        closeAdminLoginModal();
         evaluateDeviceAccessGate();
+        closeAdminLoginModal();
         renderSidebarAlbums();
         renderCurrentView();
         showToast('Signed in as Admin');
-      } else if (err) {
-        err.textContent = 'Invalid administrator username or password.';
-        err.classList.remove('hidden');
+      } else if (errEl) {
+        errEl.textContent = 'Invalid admin username or password.';
+        errEl.classList.remove('hidden');
       }
     }
 
@@ -2960,8 +3219,11 @@
         return `
           <button onclick="switchView('playlist', '${pl.id}'); toggleMobileSidebar(false);"
             class="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition ${active ? 'bg-white/10 text-white' : 'text-neutral-400 hover:text-white hover:bg-white/[0.05]'}">
-            <span class="truncate">${escapeHtml(pl.name)}</span>
-            <span class="text-[10px] text-neutral-500">${pl.tracks.length}</span>
+            <div class="flex items-center gap-2 min-w-0">
+              ${renderPlaylistCoverArt(pl, 'w-5 h-5 rounded shrink-0')}
+              <span class="truncate">${escapeHtml(pl.name)}</span>
+            </div>
+            <span class="text-[10px] text-neutral-500 shrink-0">${pl.tracks.length}</span>
           </button>
         `;
       }).join('');
@@ -3023,6 +3285,9 @@
     }
 
     function switchView(view, id = null) {
+      if (state.currentView === 'playlist' && (view !== 'playlist' || (id && id !== state.selectedPlaylistId))) {
+        playlistEditState.active = false;
+      }
       state.currentView = view;
       if (view === 'artist' && id) { state.selectedArtistId = id; state.artistCoverFlowIndex = 0; }
       else if (view === 'album' && id) state.selectedAlbumId = id;
@@ -3543,313 +3808,525 @@
       else playTrackFromList(pl.tracks, 0);
     }
 
+    function getPlaylistUniqueCovers(tracks) {
+      const seen = new Set();
+      const covers = [];
+      for (const tr of (tracks || [])) {
+        if (tr && isValidRealCoverUrl(tr.cover) && !seen.has(tr.cover)) {
+          seen.add(tr.cover);
+          covers.push(tr.cover);
+          if (covers.length === 4) break;
+        }
+      }
+      return covers;
+    }
+
+    function renderPlaylistCoverArt(pl, sizeClasses = 'w-48 h-48 sm:w-56 sm:h-56 rounded-3xl') {
+      const tracks = (playlistEditState.active && playlistEditState.playlistId === pl.id)
+        ? playlistEditState.draftTracks
+        : (pl.tracks || []);
+      const covers = getPlaylistUniqueCovers(tracks);
+
+      if (covers.length >= 4) {
+        return `
+          <div class="${sizeClasses} overflow-hidden bg-neutral-900 border border-white/15 shadow-2xl grid grid-cols-2 grid-rows-2 gap-[1.5px]">
+            ${covers.slice(0, 4).map(c => `<img src="${c}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-full h-full object-cover object-top" />`).join('')}
+          </div>
+        `;
+      }
+      if (covers.length >= 2) {
+        return `
+          <div class="${sizeClasses} overflow-hidden bg-neutral-900 border border-white/15 shadow-2xl grid grid-cols-2 gap-[1.5px]">
+            ${covers.slice(0, 2).map(c => `<img src="${c}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-full h-full object-cover object-top" />`).join('')}
+          </div>
+        `;
+      }
+      const singleCover = covers[0] || tracks[0]?.cover || generateTypographicCover(pl.name || 'Playlist', 'tune-S Playlist');
+      return `
+        <div class="${sizeClasses} overflow-hidden bg-neutral-900 border border-white/15 shadow-2xl">
+          <img src="${singleCover}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-full h-full object-cover object-top" />
+        </div>
+      `;
+    }
+
+    function enterPlaylistEditMode(playlistId, focusAddSongs = false) {
+      const pl = state.playlists.find(p => p.id === playlistId);
+      if (!pl) return;
+      playlistEditState = {
+        active: true,
+        playlistId: pl.id,
+        draftName: pl.name,
+        draftTracks: [...(pl.tracks || [])],
+        songSearchQuery: ''
+      };
+      renderCurrentView();
+      if (focusAddSongs) {
+        setTimeout(() => {
+          const inp = document.getElementById('playlist-edit-song-search');
+          inp?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          inp?.focus();
+        }, 60);
+      }
+    }
+
+    function cancelPlaylistEditMode() {
+      playlistEditState.active = false;
+      playlistEditState.playlistId = null;
+      playlistEditState.draftTracks = [];
+      playlistEditState.songSearchQuery = '';
+      renderCurrentView();
+    }
+
+    function addSongToDraftPlaylist(trackId) {
+      const allTracks = state.albums.flatMap(a => a.tracks || []);
+      const tr = allTracks.find(t => t.id === trackId);
+      if (!tr) return;
+      if (playlistEditState.draftTracks.some(t => t.id === tr.id)) {
+        showToast('Song is already in this playlist');
+        return;
+      }
+      playlistEditState.draftTracks.push(tr);
+      renderCurrentView();
+      showToast(`Added "${tr.title}"`);
+    }
+
+    function removeSongFromDraftPlaylist(idx) {
+      playlistEditState.draftTracks.splice(idx, 1);
+      renderCurrentView();
+    }
+
+    function moveDraftPlaylistTrack(idx, delta) {
+      const target = idx + delta;
+      if (target < 0 || target >= playlistEditState.draftTracks.length) return;
+      const arr = playlistEditState.draftTracks;
+      [arr[idx], arr[target]] = [arr[target], arr[idx]];
+      renderCurrentView();
+    }
+
+    function savePlaylistChanges(playlistId) {
+      const pl = state.playlists.find(p => p.id === playlistId);
+      if (!pl) return;
+
+      if (playlistEditState.active && playlistEditState.playlistId === playlistId) {
+        const cleanName = (playlistEditState.draftName || '').trim();
+        if (cleanName) pl.name = cleanName;
+        pl.tracks = [...playlistEditState.draftTracks];
+        playlistEditState.active = false;
+        playlistEditState.playlistId = null;
+        playlistEditState.draftTracks = [];
+        playlistEditState.songSearchQuery = '';
+      }
+
+      savePlaylistsToStorage();
+      renderSidebarPlaylists();
+      renderCurrentView();
+      showToast(`Saved "${pl.name}" (${pl.tracks.length} songs)`);
+    }
+
+    function renderPlaylistCatalogSearchResults() {
+      const box = document.getElementById('playlist-edit-search-results');
+      if (!box) return;
+      const q = normalizeSearchText(playlistEditState.songSearchQuery || '');
+      const tokens = q.split(' ').filter(Boolean);
+      const allTracks = state.albums.flatMap(a => a.tracks || []);
+      const pool = tokens.length
+        ? allTracks.filter(tr => matchesSearchQuery(`${tr.title} ${tr.artist} ${tr.albumTitle}`, tokens))
+        : allTracks;
+      const results = pool.slice(0, 25);
+
+      if (!results.length) {
+        box.innerHTML = `<div class="text-center py-6 text-xs text-neutral-400">No matching songs found.</div>`;
+        return;
+      }
+
+      box.innerHTML = results.map(tr => {
+        const alreadyAdded = playlistEditState.draftTracks.some(t => t.id === tr.id);
+        return `
+          <div class="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-white/[0.05] transition">
+            <div class="flex items-center gap-3 min-w-0">
+              <img src="${tr.cover}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-9 h-9 rounded-lg object-cover shrink-0" />
+              <div class="min-w-0">
+                <div class="text-xs font-bold text-white truncate">${escapeHtml(tr.title)}</div>
+                <div class="text-[11px] text-neutral-400 truncate">${escapeHtml(tr.artist)} • ${escapeHtml(tr.albumTitle)}</div>
+              </div>
+            </div>
+            <button type="button" onclick="addSongToDraftPlaylist('${escapeHtml(tr.id)}')" ${alreadyAdded ? 'disabled' : ''}
+              class="px-3 py-1.5 rounded-full text-[11px] font-bold shrink-0 transition ${alreadyAdded ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 cursor-default' : 'bg-[#FA243C] hover:bg-[#E01E34] text-white'}">
+              ${alreadyAdded ? '✓ Added' : '+ Add'}
+            </button>
+          </div>
+        `;
+      }).join('');
+    }
+
     function renderPlaylistDetailView(container) {
       const pl = state.playlists.find(p => p.id === state.selectedPlaylistId);
       if (!pl) return switchView('home');
-      window.__currentPlaylistTracks = pl.tracks || [];
-      const isPlaylistPlaying = state.isPlaying && pl.tracks.some(t => isTrackCurrentlyActive(t));
+
+      const isEditing = playlistEditState.active && playlistEditState.playlistId === pl.id;
+      const displayTracks = isEditing ? playlistEditState.draftTracks : (pl.tracks || []);
+      window.__currentPlaylistTracks = displayTracks;
+      const isPlaylistPlaying = state.isPlaying && displayTracks.some(t => isTrackCurrentlyActive(t));
+      const totalDurationSec = displayTracks.reduce((acc, t) => acc + (Number(t.duration) || 0), 0);
+      const totalMins = Math.floor(totalDurationSec / 60);
 
       container.innerHTML = `
         <div class="max-w-4xl mx-auto space-y-6">
-          <div class="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <div class="text-[10px] font-extrabold uppercase tracking-widest text-[#FA243C]">PLAYLIST</div>
-              <h1 class="text-2xl sm:text-3xl font-black text-white mt-0.5">${escapeHtml(pl.name)}</h1>
-              <p class="text-xs text-neutral-400 mt-0.5">${pl.tracks.length} Songs</p>
+          <!-- Top-Centered Playlist Hero (Matching Album Header Layout) -->
+          <div class="flex flex-col items-center text-center space-y-3 pt-1">
+            ${renderPlaylistCoverArt(pl, 'w-48 h-48 sm:w-56 sm:h-56 rounded-3xl mx-auto shrink-0')}
+
+            <div class="space-y-1.5 w-full max-w-xl px-2">
+              <div class="text-[10px] font-extrabold uppercase tracking-widest text-[#FA243C]">
+                ${isEditing ? 'EDITING PLAYLIST' : 'CURATED PLAYLIST'}
+              </div>
+
+              ${isEditing ? `
+                <input type="text" value="${escapeHtml(playlistEditState.draftName)}"
+                  oninput="playlistEditState.draftName = this.value"
+                  placeholder="Playlist name"
+                  class="w-full max-w-md mx-auto block text-center bg-white/[0.08] border border-white/20 focus:border-[#FA243C] rounded-2xl px-4 py-2 text-xl sm:text-2xl font-black text-white outline-none transition" />
+              ` : `
+                <h1 class="text-2xl sm:text-4xl font-black text-white leading-tight">${escapeHtml(pl.name)}</h1>
+              `}
+
+              <div class="text-xs text-neutral-400">
+                ${displayTracks.length} ${displayTracks.length === 1 ? 'Song' : 'Songs'}${totalMins > 0 ? ` • ${totalMins} min` : ''}
+              </div>
             </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button onclick="togglePlaylistPlayback('${pl.id}')"
-                class="px-5 py-2.5 rounded-full bg-[#FA243C] hover:bg-[#E01E34] text-white text-xs font-extrabold shadow-lg transition">
-                ${isPlaylistPlaying ? '❚❚ Pause' : '▶ Play'}
-              </button>
-              <button onclick="sharePlaylist('${pl.id}', event)" class="px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Share Link</button>
-              <button onclick="copyPlaylistCodeToClipboard('${pl.id}')" class="px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Copy Code</button>
-              <button onclick="openRenamePlaylistModal('${pl.id}')" class="px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Rename</button>
+
+            <!-- Action Buttons Centered Beneath Cover Art -->
+            <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              ${isEditing ? `
+                <button onclick="savePlaylistChanges('${pl.id}')"
+                  class="px-6 py-2.5 rounded-full bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-extrabold shadow-lg shadow-emerald-500/25 transition">
+                  ✓ Save Playlist
+                </button>
+                <button onclick="document.getElementById('playlist-edit-song-search')?.focus()"
+                  class="px-5 py-2.5 rounded-full bg-[#FA243C] hover:bg-[#E01E34] text-white text-xs font-bold shadow-lg transition">
+                  + Add Songs
+                </button>
+                <button onclick="cancelPlaylistEditMode()"
+                  class="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-neutral-200 text-xs font-bold transition">
+                  Cancel
+                </button>
+              ` : `
+                <button onclick="togglePlaylistPlayback('${pl.id}')"
+                  class="px-6 py-2.5 rounded-full bg-[#FA243C] hover:bg-[#E01E34] text-white text-xs font-extrabold shadow-lg transition">
+                  ${isPlaylistPlaying ? '❚❚ Pause' : '▶ Play'}
+                </button>
+                <button onclick="enterPlaylistEditMode('${pl.id}', false)"
+                  class="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition">
+                  Edit Playlist
+                </button>
+                <button onclick="enterPlaylistEditMode('${pl.id}', true)"
+                  class="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition">
+                  + Add Songs
+                </button>
+                <button onclick="savePlaylistChanges('${pl.id}')"
+                  class="px-5 py-2.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-bold transition">
+                  Save Playlist
+                </button>
+                <button onclick="sharePlaylist('${pl.id}', event)"
+                  class="px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition">
+                  Share
+                </button>
+              `}
             </div>
           </div>
-          ${pl.tracks.length ? `
+
+          ${isEditing ? `
+            <!-- Add Songs Drawer Inside Edit Mode -->
+            <div class="luxury-card rounded-2xl p-4 sm:p-5 space-y-3 border border-[#FA243C]/30">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h2 class="text-sm font-extrabold text-white">Add Songs to Playlist</h2>
+                  <p class="text-[11px] text-neutral-400">Search any song across all albums and click "+ Add", then click "Save Playlist"</p>
+                </div>
+              </div>
+              <input id="playlist-edit-song-search" type="search" value="${escapeHtml(playlistEditState.songSearchQuery)}"
+                oninput="playlistEditState.songSearchQuery = this.value; renderPlaylistCatalogSearchResults();"
+                placeholder="Search songs, movies, or composers to add..."
+                class="w-full bg-black/45 border border-white/15 focus:border-[#FA243C] rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white placeholder-neutral-500 outline-none transition" />
+              <div id="playlist-edit-search-results" class="max-h-64 overflow-y-auto rounded-xl bg-black/30 divide-y divide-white/[0.06]"></div>
+            </div>
+          ` : ''}
+
+          ${displayTracks.length ? `
             <div class="luxury-card rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
-              ${pl.tracks.map((tr, idx) => {
+              ${displayTracks.map((tr, idx) => {
                 const active = isTrackCurrentlyActive(tr);
                 return `
-                  <div onclick="playTrackFromList(window.__currentPlaylistTracks, ${idx})"
-                    class="flex items-center justify-between gap-3 px-4 py-3 cursor-pointer ${active ? 'bg-[#FA243C]/15' : 'hover:bg-white/[0.06]'}">
+                  <div onclick="${isEditing ? '' : `playTrackFromList(window.__currentPlaylistTracks, ${idx})`}"
+                    class="flex items-center justify-between gap-3 px-4 py-3 ${isEditing ? '' : 'cursor-pointer'} ${active ? 'bg-[#FA243C]/15' : 'hover:bg-white/[0.06]'}">
                     <div class="flex items-center gap-3 min-w-0">
                       <span class="text-xs font-bold text-neutral-500 w-5 text-center">${idx + 1}</span>
                       <img src="${tr.cover}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-10 h-10 rounded-lg object-cover shrink-0" />
                       <div class="min-w-0">
                         <div class="text-xs sm:text-sm font-bold truncate ${active ? 'text-[#FA243C]' : 'text-white'}">${escapeHtml(tr.title)}</div>
-                        <div class="text-[11px] text-neutral-400 truncate">${escapeHtml(tr.artist)}</div>
+                        <div class="text-[11px] text-neutral-400 truncate">${escapeHtml(tr.artist)}${tr.albumTitle ? ` • ${escapeHtml(tr.albumTitle)}` : ''}</div>
                       </div>
                     </div>
-                    <button onclick="event.stopPropagation(); removeTrackFromPlaylist('${pl.id}', ${idx})" class="text-xs text-neutral-400 hover:text-red-400 px-2 py-1">Remove</button>
+                    <div class="flex items-center gap-1.5 shrink-0" onclick="event.stopPropagation()">
+                      ${isEditing ? `
+                        <button type="button" onclick="moveDraftPlaylistTrack(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} title="Move Up"
+                          class="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] disabled:opacity-30 text-xs text-neutral-200 transition">↑</button>
+                        <button type="button" onclick="moveDraftPlaylistTrack(${idx}, 1)" ${idx === displayTracks.length - 1 ? 'disabled' : ''} title="Move Down"
+                          class="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] disabled:opacity-30 text-xs text-neutral-200 transition">↓</button>
+                        <button type="button" onclick="removeSongFromDraftPlaylist(${idx})"
+                          class="text-xs font-semibold text-red-400 hover:text-red-300 px-2.5 py-1 rounded-lg hover:bg-red-500/15 transition">Remove</button>
+                      ` : `
+                        <span class="text-xs text-neutral-400 tabular-nums mr-1">${tr.duration ? formatTime(tr.duration) : '--:--'}</span>
+                        <button onclick="removeTrackFromPlaylist('${pl.id}', ${idx})" class="text-xs text-neutral-400 hover:text-red-400 px-2 py-1">Remove</button>
+                      `}
+                    </div>
                   </div>
                 `;
               }).join('')}
             </div>
-          ` : `<div class="text-center py-12 text-xs text-neutral-400">This playlist is empty. Click "+" on any song to add it here.</div>`}
+          ` : `
+            <div class="luxury-card rounded-2xl text-center py-12 px-4 space-y-3">
+              <div class="text-xs text-neutral-400">This playlist is empty. Add songs to build your mix.</div>
+              ${!isEditing ? `
+                <button onclick="enterPlaylistEditMode('${pl.id}', true)"
+                  class="px-5 py-2 rounded-full bg-[#FA243C] hover:bg-[#E01E34] text-white text-xs font-bold transition">
+                  + Add Songs Now
+                </button>
+              ` : ''}
+            </div>
+          `}
+        </div>
+      `;
+
+      if (isEditing) {
+        renderPlaylistCatalogSearchResults();
+      }
+    }
+
+    // ==========================================
+    // Core Track Playback, Radio & Playlist Modals
+    // ==========================================
+    function playTrackFromList(list, index = 0) {
+      if (!Array.isArray(list) || !list.length) return;
+      state.queue = [...list];
+      state.currentIndex = Math.max(0, Math.min(index, state.queue.length - 1));
+      loadAndPlayCurrentTrack();
+    }
+
+    function loadAndPlayCurrentTrack() {
+      const tr = getCurrentTrack();
+      if (!tr || !tr.url) return;
+
+      userPausedManually = false;
+      intendedPlaying = true;
+      activeDeck.dataset.triedFallback = 'false';
+      activeDeck.dataset.fallbackUrl = tr.altUrl || '';
+      activeDeck.src = tr.url;
+      activeDeck.volume = state.isMuted ? 0 : state.volume;
+
+      updatePlayerBarMetadata(tr);
+      updateMediaSessionMetadata(tr);
+      saveLastPlayedState(tr);
+      recordTrackPlay(tr);
+      renderCurrentView();
+      if (state.queueOpen) renderQueueDrawer();
+
+      activeDeck.play().then(() => {
+        state.isPlaying = true;
+        updatePlayPauseUI();
+        syncMediaSessionPlaybackState();
+        requestWakeLockIfSupported();
+        broadcastListenTogetherPlayback('track-change');
+      }).catch(() => {
+        state.isPlaying = false;
+        updatePlayPauseUI();
+      });
+    }
+
+    function startRadioShuffle(autoPlay = true, artistId = null) {
+      const pool = artistId
+        ? state.albums.filter(a => a.artistId === artistId).flatMap(a => a.tracks || [])
+        : state.albums.flatMap(a => a.tracks || []);
+      if (!pool.length) {
+        showToast('Syncing lossless catalog...');
+        return;
+      }
+      state.isRadioMode = true;
+      state.activeRadioArtistId = artistId || null;
+      const shuffled = shuffleArray(pool);
+      if (autoPlay) playTrackFromList(shuffled, 0);
+      else renderCurrentView();
+    }
+
+    function startArtistRadio(artistId, autoPlay = true) {
+      startRadioShuffle(autoPlay, artistId);
+    }
+
+    function openRadioStationsAndPlayAll() {
+      switchView('radio');
+      if (!state.isPlaying) startRadioShuffle(true);
+    }
+
+    function renderRadioView(container) {
+      const activeStationArtist = state.activeRadioArtistId
+        ? ARTISTS_DIRECTORY.find(a => a.id === state.activeRadioArtistId)
+        : null;
+
+      container.innerHTML = `
+        <div class="max-w-6xl mx-auto space-y-6">
+          <div class="rounded-3xl bg-gradient-to-br from-[#2B121E] via-[#17141E] to-[#111117] border border-white/10 p-6 sm:p-8 flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div class="space-y-1.5 text-center sm:text-left">
+              <div class="text-[10px] font-extrabold uppercase tracking-widest text-[#FA243C]">LIVE LOSSLESS RADIO</div>
+              <h1 class="text-2xl sm:text-4xl font-black text-white">
+                ${activeStationArtist ? `${escapeHtml(activeStationArtist.name)} Radio` : 'tune-S All-Maestro Radio'}
+              </h1>
+              <p class="text-xs sm:text-sm text-neutral-300">Continuous lossless soundtrack radio across legendary South Indian composers.</p>
+            </div>
+            <button onclick="startRadioShuffle(true)" class="px-6 py-3 rounded-full bg-[#FA243C] hover:bg-[#E01E34] text-white text-xs sm:text-sm font-extrabold shadow-lg shrink-0 transition">
+              ▶ Play All Stations
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+            ${ARTISTS_DIRECTORY.map(ar => {
+              const isStationActive = state.isRadioMode && state.activeRadioArtistId === ar.id;
+              return `
+                <div onclick="startArtistRadio('${ar.id}', true)"
+                  class="luxury-card p-4 rounded-2xl flex flex-col items-center text-center cursor-pointer transition ${isStationActive ? 'border-[#FA243C] bg-[#FA243C]/15' : ''}">
+                  <img src="${ar.cover}" class="w-20 h-20 rounded-full object-cover border border-white/15 mb-3 shadow-lg" />
+                  <div class="text-xs sm:text-sm font-extrabold text-white truncate w-full">${escapeHtml(ar.name)}</div>
+                  <div class="text-[10px] text-[#FA243C] font-bold uppercase tracking-wider mt-1">
+                    ${isStationActive && state.isPlaying ? 'Live Now' : 'Tune In'}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
         </div>
       `;
     }
 
     function openCreatePlaylistModal() {
-      const m = document.getElementById('create-playlist-modal');
-      m?.classList.remove('hidden');
-      m?.classList.add('flex');
-      setTimeout(() => document.getElementById('input-playlist-name')?.focus(), 50);
+      const modal = document.getElementById('create-playlist-modal');
+      const inp = document.getElementById('input-playlist-name');
+      if (inp) inp.value = '';
+      modal?.classList.remove('hidden');
+      modal?.classList.add('flex');
+      setTimeout(() => inp?.focus(), 60);
     }
 
     function closeCreatePlaylistModal() {
-      const m = document.getElementById('create-playlist-modal');
-      m?.classList.add('hidden');
-      m?.classList.remove('flex');
+      const modal = document.getElementById('create-playlist-modal');
+      modal?.classList.add('hidden');
+      modal?.classList.remove('flex');
+      state.pendingTrackForPlaylist = null;
     }
 
     function submitNewPlaylist() {
       const inp = document.getElementById('input-playlist-name');
       const name = (inp?.value || '').trim();
-      if (!name) return;
-      const newPl = { id: `pl-${Date.now()}`, name, tracks: [] };
-      if (state.pendingTrackForPlaylist) {
-        newPl.tracks.push(state.pendingTrackForPlaylist);
-        state.pendingTrackForPlaylist = null;
-      }
+      if (!name) return showToast('Enter a playlist name');
+      const newPl = {
+        id: `pl-${Date.now()}`,
+        name,
+        tracks: state.pendingTrackForPlaylist ? [state.pendingTrackForPlaylist] : []
+      };
       state.playlists.push(newPl);
       savePlaylistsToStorage();
-      if (inp) inp.value = '';
-      closeCreatePlaylistModal();
       renderSidebarPlaylists();
+      closeCreatePlaylistModal();
       switchView('playlist', newPl.id);
       showToast(`Created "${name}"`);
     }
 
-    function openRenamePlaylistModal(plId) {
-      pendingRenamePlaylistId = plId;
-      const pl = state.playlists.find(p => p.id === plId);
-      const inp = document.getElementById('input-rename-playlist-name');
-      if (inp && pl) inp.value = pl.name;
-      const m = document.getElementById('rename-playlist-modal');
-      m?.classList.remove('hidden');
-      m?.classList.add('flex');
-    }
-
     function closeRenamePlaylistModal() {
-      const m = document.getElementById('rename-playlist-modal');
-      m?.classList.add('hidden');
-      m?.classList.remove('flex');
+      const modal = document.getElementById('rename-playlist-modal');
+      modal?.classList.add('hidden');
+      modal?.classList.remove('flex');
+      pendingRenamePlaylistId = null;
     }
 
     function submitRenamePlaylist() {
-      const name = (document.getElementById('input-rename-playlist-name')?.value || '').trim();
+      if (!pendingRenamePlaylistId) return;
       const pl = state.playlists.find(p => p.id === pendingRenamePlaylistId);
-      if (pl && name) {
-        pl.name = name;
+      const newName = (document.getElementById('input-rename-playlist-name')?.value || '').trim();
+      if (pl && newName) {
+        pl.name = newName;
         savePlaylistsToStorage();
         renderSidebarPlaylists();
         renderCurrentView();
+        showToast('Playlist renamed');
       }
       closeRenamePlaylistModal();
-    }
-
-    function openAddCurrentTrackToPlaylist() {
-      const t = getCurrentTrack() || state.lastPlayedTrack;
-      if (t) openAddTrackToPlaylist(t);
     }
 
     function openAddTrackToPlaylist(track) {
       if (!track) return;
       state.pendingTrackForPlaylist = track;
-      document.getElementById('add-to-playlist-song-title').textContent = `${track.title} — ${track.artist}`;
-      const list = document.getElementById('playlist-picker-list');
-      if (list) {
-        list.innerHTML = state.playlists.map(pl => `
-          <button onclick="addPendingTrackToPlaylist('${pl.id}')"
-            class="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-left text-xs font-bold text-white transition">
-            <span>${escapeHtml(pl.name)}</span>
-            <span class="text-[10px] text-neutral-400">${pl.tracks.length} songs</span>
-          </button>
-        `).join('');
+      const modal = document.getElementById('add-to-playlist-modal');
+      const titleEl = document.getElementById('add-to-playlist-song-title');
+      const listEl = document.getElementById('playlist-picker-list');
+      if (titleEl) titleEl.textContent = `${track.title} — ${track.artist}`;
+      if (listEl) {
+        listEl.innerHTML = state.playlists.map(pl => {
+          const exists = pl.tracks.some(t => t.id === track.id);
+          return `
+            <button type="button" onclick="confirmAddTrackToPlaylist('${pl.id}')"
+              class="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] text-left transition">
+              <span class="text-xs font-bold text-white truncate">${escapeHtml(pl.name)}</span>
+              <span class="text-[11px] font-semibold ${exists ? 'text-emerald-400' : 'text-neutral-400'}">
+                ${exists ? '✓ Added' : `${pl.tracks.length} songs`}
+              </span>
+            </button>
+          `;
+        }).join('');
       }
-      const m = document.getElementById('add-to-playlist-modal');
-      m?.classList.remove('hidden');
-      m?.classList.add('flex');
+      modal?.classList.remove('hidden');
+      modal?.classList.add('flex');
+    }
+
+    function openAddCurrentTrackToPlaylist() {
+      const tr = getCurrentTrack() || state.lastPlayedTrack;
+      if (tr) openAddTrackToPlaylist(tr);
     }
 
     function closeAddToPlaylistModal() {
-      const m = document.getElementById('add-to-playlist-modal');
-      m?.classList.add('hidden');
-      m?.classList.remove('flex');
+      const modal = document.getElementById('add-to-playlist-modal');
+      modal?.classList.add('hidden');
+      modal?.classList.remove('flex');
     }
 
-    function addPendingTrackToPlaylist(plId) {
-      const pl = state.playlists.find(p => p.id === plId);
+    function confirmAddTrackToPlaylist(playlistId) {
+      const pl = state.playlists.find(p => p.id === playlistId);
       const tr = state.pendingTrackForPlaylist;
       if (!pl || !tr) return;
       if (!pl.tracks.some(t => t.id === tr.id)) {
         pl.tracks.push(tr);
         savePlaylistsToStorage();
         renderSidebarPlaylists();
+        if (state.currentView === 'playlist' && state.selectedPlaylistId === pl.id) renderCurrentView();
         showToast(`Added to "${pl.name}"`);
       } else {
-        showToast('Already in playlist');
+        showToast(`Already in "${pl.name}"`);
       }
-      state.pendingTrackForPlaylist = null;
       closeAddToPlaylistModal();
     }
 
     function createNewPlaylistAndAddTrack() {
+      const tr = state.pendingTrackForPlaylist;
       closeAddToPlaylistModal();
+      state.pendingTrackForPlaylist = tr;
       openCreatePlaylistModal();
     }
 
-    function removeTrackFromPlaylist(plId, idx) {
-      const pl = state.playlists.find(p => p.id === plId);
+    function removeTrackFromPlaylist(playlistId, trackIndex) {
+      const pl = state.playlists.find(p => p.id === playlistId);
       if (!pl) return;
-      pl.tracks.splice(idx, 1);
+      pl.tracks.splice(trackIndex, 1);
       savePlaylistsToStorage();
       renderSidebarPlaylists();
       renderCurrentView();
-    }
-
-    // ==========================================
-    // Dual-Deck Gapless Playback & Radio
-    // ==========================================
-    function playTrackFromList(list, startIndex = 0) {
-      if (!Array.isArray(list) || !list.length) return;
-      state.isRadioMode = false;
-      state.queue = [...list];
-      state.currentIndex = Math.max(0, Math.min(startIndex, list.length - 1));
-      loadAndPlayCurrentTrack();
-    }
-
-    function startRadioShuffle(showMsg = false) {
-      const allTracks = state.albums.flatMap(a => a.tracks || []);
-      if (!allTracks.length) return showToast('Syncing catalog...');
-      state.isRadioMode = true;
-      state.activeRadioArtistId = null;
-      state.queue = shuffleArray(allTracks);
-      state.currentIndex = 0;
-      loadAndPlayCurrentTrack();
-      if (showMsg) showToast('Started All Artists on Shuffle');
-    }
-
-    function openRadioStationsAndPlayAll() {
-      switchView('radio');
-      startRadioShuffle(true);
-    }
-
-    function startArtistRadio(artistId, showMsg = true) {
-      const ar = ARTISTS_DIRECTORY.find(a => a.id === artistId);
-      if (!ar) return startRadioShuffle(showMsg);
-      const artistTracks = state.albums.filter(a => a.artistId === ar.id).flatMap(a => a.tracks || []);
-      if (!artistTracks.length) return showToast(`Syncing ${ar.name} tracks...`);
-      state.isRadioMode = true;
-      state.activeRadioArtistId = ar.id;
-      state.queue = shuffleArray(artistTracks);
-      state.currentIndex = 0;
-      loadAndPlayCurrentTrack();
-      if (showMsg) showToast(`Started ${ar.name} Radio`);
-    }
-
-    function renderRadioView(container) {
-      const totalTracks = state.albums.reduce((acc, a) => acc + (a.tracks?.length || 0), 0);
-      const isAllArtistsActive = state.isRadioMode && !state.activeRadioArtistId;
-
-      container.innerHTML = `
-        <div class="max-w-6xl mx-auto space-y-8">
-          <section class="rounded-3xl bg-gradient-to-br from-[#2B121E] via-[#17141E] to-[#111117] border border-white/10 p-6 sm:p-8 flex flex-col sm:flex-row items-center justify-between gap-6 shadow-2xl">
-            <div class="space-y-2 text-center sm:text-left">
-              <div class="text-[10px] font-extrabold uppercase tracking-[0.18em] text-[#FA243C]">LIVE RADIO STATION</div>
-              <h1 class="text-2xl sm:text-4xl font-black text-white tracking-tight">All Artists on Shuffle</h1>
-              <p class="text-xs sm:text-sm text-neutral-300 max-w-xl">
-                Continuous shuffled mix across all ${ARTISTS_DIRECTORY.length} artists and ${totalTracks} tracks.
-              </p>
-              <div class="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
-                <button onclick="startRadioShuffle(true)" class="px-5 py-2.5 rounded-full bg-[#FA243C] hover:bg-[#E01E34] text-white text-xs sm:text-sm font-bold flex items-center gap-2 shadow-lg transition">
-                  <span>${isAllArtistsActive && state.isPlaying ? 'Playing All Artists on Shuffle' : 'Play All Artists on Shuffle'}</span>
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <section class="space-y-3">
-            <h2 class="text-lg sm:text-2xl font-black text-white">Artist Radio</h2>
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-              ${ARTISTS_DIRECTORY.map(ar => {
-                const trackCount = state.albums.filter(a => a.artistId === ar.id).reduce((sum, a) => sum + (a.tracks?.length || 0), 0);
-                const isStationPlaying = state.isRadioMode && state.activeRadioArtistId === ar.id;
-                return `
-                  <button onclick="startArtistRadio('${ar.id}', true)"
-                    class="luxury-card rounded-2xl p-4 flex items-center justify-between gap-3 text-left transition ${isStationPlaying ? 'border-[#FA243C]/70 bg-[#FA243C]/10' : ''}">
-                    <div class="flex items-center gap-3 min-w-0">
-                      <img src="${ar.cover}" class="w-12 h-12 rounded-full object-cover border border-white/15 shrink-0" />
-                      <div class="min-w-0">
-                        <div class="text-sm font-bold text-white truncate">${escapeHtml(ar.name)} Radio</div>
-                        <div class="text-[11px] text-neutral-400 truncate mt-0.5">${trackCount} tracks • Shuffled Station</div>
-                      </div>
-                    </div>
-                  </button>
-                `;
-              }).join('')}
-            </div>
-          </section>
-        </div>
-      `;
-    }
-
-    function preloadNextTrackDeck() {
-      if (!state.queue.length || state.queue.length <= 1) return;
-      const nextIdx = (state.currentIndex + 1) % state.queue.length;
-      const nextTr = state.queue[nextIdx];
-      if (!nextTr || !nextTr.url || standbyDeck.dataset.preloadedId === nextTr.id) return;
-      standbyDeck.src = nextTr.url;
-      standbyDeck.dataset.preloadedId = nextTr.id;
-      standbyDeck.load();
-    }
-
-    function loadAndPlayCurrentTrack() {
-      const track = getCurrentTrack();
-      if (!track) return;
-
-      if (standbyDeck.dataset.preloadedId === track.id && standbyDeck.src) {
-        activeDeck.pause();
-        const prevActive = activeDeck;
-        activeDeck = standbyDeck;
-        standbyDeck = prevActive;
-        standbyDeck.removeAttribute('src');
-        standbyDeck.dataset.preloadedId = '';
-      } else {
-        activeDeck.src = track.url || '';
-      }
-
-      activeDeck.volume = state.volume;
-      activeDeck.muted = state.isMuted;
-      activeDeck.dataset.fallbackUrl = track.altUrl || '';
-      activeDeck.dataset.triedFallback = 'false';
-
-      updatePlayerBarMetadata(track);
-      updateMediaSessionMetadata(track);
-      saveLastPlayedState(track);
-      recordTrackPlay(track);
-
-      userPausedManually = false;
-      intendedPlaying = true;
-      requestWakeLockIfSupported();
-
-      const p = activeDeck.play();
-      if (p && typeof p.then === 'function') {
-        p.then(() => {
-          state.isPlaying = true;
-          updatePlayPauseUI();
-          syncMediaSessionPlaybackState();
-          renderCurrentView();
-          preloadNextTrackDeck();
-          broadcastListenTogetherPlayback('track-change');
-        }).catch(() => {
-          state.isPlaying = false;
-          updatePlayPauseUI();
-        });
-      }
+      showToast('Removed from playlist');
     }
 
     function updatePlayerBarMetadata(track) {
