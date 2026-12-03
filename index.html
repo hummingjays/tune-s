@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -1083,11 +1084,13 @@
     let intendedPlaying = false;
     let lastSearchResults = [];
     let homeTop10SongsCache = [];
+    let homeHeroShowcaseIds = [];
     let currentSharePayload = null;
     let pendingRenamePlaylistId = null;
     let pendingDeletePlaylistId = null;
     let cachedResolvedImportPayload = null;
     let importPreviewDebounceTimer = null;
+    let libraryArtistDropdownOpen = false;
     let playlistEditState = {
       active: false,
       playlistId: null,
@@ -1440,7 +1443,9 @@
             updatePlayerBarMetadata(cur);
             updateMediaSessionMetadata(cur);
           }
-          if (['home', 'now-playing', 'album', 'artist', 'all-albums', 'search'].includes(state.currentView)) {
+          if (state.currentView === 'all-albums') {
+            if (!libraryArtistDropdownOpen) handleLibraryFilterInput(state.albumFilterQuery);
+          } else if (['home', 'now-playing', 'album', 'artist', 'search'].includes(state.currentView)) {
             renderCurrentView();
           }
         }
@@ -1558,7 +1563,9 @@
       }
 
       renderSidebarAlbums();
-      if (['home', 'artist', 'album', 'all-albums', 'now-playing'].includes(state.currentView)) {
+      if (state.currentView === 'all-albums') {
+        if (!libraryArtistDropdownOpen) handleLibraryFilterInput(state.albumFilterQuery);
+      } else if (['home', 'artist', 'album', 'now-playing'].includes(state.currentView)) {
         renderCurrentView();
       }
     }
@@ -2193,6 +2200,7 @@
     // ==========================================
     function switchView(view, param = null) {
       state.currentView = view;
+      if (view === 'home') homeHeroShowcaseIds = [];
       if (view === 'artist' && param) state.selectedArtistId = param;
       if (view === 'album' && param) state.selectedAlbumId = param;
       if (view === 'playlist' && param) state.selectedPlaylistId = param;
@@ -2307,9 +2315,25 @@
     function renderHomeView(container) {
       const totalAlbums = state.albums.length;
       const totalTracks = state.albums.reduce((acc, a) => acc + (a.tracks?.length || 0), 0);
-      const withRealArt = state.albums.filter(a => isValidRealCoverUrl(a.cover));
+      const isCleanHeroCover = (alb) => {
+        if (!alb || !isValidRealCoverUrl(alb.cover)) return false;
+        const leaf = decodeURIComponent(String(alb.cover).split('/').pop() || '');
+        if (/\.png$/i.test(leaf) && !/(cover|folder|front|art|album|bb\.png)/i.test(leaf)) return false;
+        return true;
+      };
+      const withRealArt = state.albums.filter(isCleanHeroCover);
       const heroPool = withRealArt.length >= 4 ? withRealArt : state.albums;
-      const heroFour = heroPool.slice(0, 4);
+
+      let heroFour = [];
+      if (!homeHeroShowcaseIds.length || state.currentView === 'home') {
+        const prevSet = new Set(homeHeroShowcaseIds);
+        const freshCandidates = heroPool.filter(a => !prevSet.has(a.id));
+        const selectionPool = freshCandidates.length >= 4 ? freshCandidates : heroPool;
+        heroFour = shuffleArray(selectionPool).slice(0, 4);
+        homeHeroShowcaseIds = heroFour.map(a => a.id);
+      } else {
+        heroFour = homeHeroShowcaseIds.map(id => state.albums.find(a => a.id === id)).filter(Boolean);
+      }
 
       const topAlbums = [...state.albums]
         .sort((a, b) => (playStats.albums[b.id] || 0) - (playStats.albums[a.id] || 0) || (b.tracks?.length || 0) - (a.tracks?.length || 0))
@@ -2603,13 +2627,16 @@
         if (!isValidRealCoverUrl(alb.cover)) fetchAppleMusicAlbumArtwork(alb);
       });
 
+      const activeArtistObj = ARTISTS_DIRECTORY.find(ar => ar.id === state.selectedArtistFilter);
+      const activeArtistLabel = activeArtistObj ? activeArtistObj.name : `All Artists (${ARTISTS_DIRECTORY.length})`;
+
       container.innerHTML = `
         <div class="max-w-6xl mx-auto space-y-6">
           <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div>
               <div class="text-[10px] font-extrabold uppercase tracking-widest text-[#FA243C]">YOUR COLLECTION</div>
               <h1 class="text-2xl sm:text-4xl font-black text-white mt-0.5">Library</h1>
-              <p class="text-xs text-neutral-400 mt-1">${state.albums.length} Albums • ${state.playlists.length} Playlists</p>
+              <p id="library-counts-subtitle" class="text-xs text-neutral-400 mt-1">${state.albums.length} Albums • ${state.playlists.length} Playlists</p>
             </div>
             <div class="flex flex-wrap gap-2">
               <button onclick="openAddSharedPlaylistModal()" class="px-4 py-2 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-bold transition">+ Add Shared Playlist</button>
@@ -2620,11 +2647,35 @@
           <div class="flex flex-col sm:flex-row gap-3">
             <input id="library-filter-input" type="search" value="${escapeHtml(state.albumFilterQuery)}" oninput="handleLibraryFilterInput(this.value)"
               placeholder="Search albums, songs, or singers..." class="flex-1 bg-white/[0.07] border border-white/10 focus:border-[#FA243C] rounded-xl px-4 py-2.5 text-xs sm:text-sm text-white outline-none transition" />
-            <select onchange="state.selectedArtistFilter=this.value; renderCurrentView();"
-              class="bg-[#181820] border border-white/10 rounded-xl px-4 py-2.5 text-xs sm:text-sm text-white outline-none">
-              <option value="all">All Artists (${ARTISTS_DIRECTORY.length})</option>
-              ${ARTISTS_DIRECTORY.map(ar => `<option value="${ar.id}" ${state.selectedArtistFilter === ar.id ? 'selected' : ''}>${escapeHtml(ar.name)}</option>`).join('')}
-            </select>
+
+            <div id="library-artist-dropdown-wrap" class="relative sm:w-64 shrink-0">
+              <button type="button" id="library-artist-dropdown-btn" onclick="toggleLibraryArtistDropdown(event)"
+                class="w-full bg-[#181820] border border-white/10 hover:border-white/25 focus:border-[#FA243C] rounded-xl px-4 py-2.5 text-xs sm:text-sm text-white flex items-center justify-between gap-2 outline-none transition">
+                <span id="library-artist-dropdown-label" class="truncate font-medium">${escapeHtml(activeArtistLabel)}</span>
+                <svg id="library-artist-dropdown-chevron" class="w-4 h-4 text-neutral-400 shrink-0 transition-transform duration-150 ${libraryArtistDropdownOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+                </svg>
+              </button>
+
+              <div id="library-artist-dropdown-menu" onclick="event.stopPropagation()" ontouchstart="event.stopPropagation()" ontouchmove="event.stopPropagation()"
+                class="${libraryArtistDropdownOpen ? '' : 'hidden'} absolute left-0 right-0 mt-1.5 max-h-72 overflow-y-auto overscroll-contain rounded-2xl bg-[#1C1B24] border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.9)] z-50 py-1.5 divide-y divide-white/[0.05]">
+                <button type="button" onclick="selectLibraryArtistFilter('all')"
+                  class="w-full px-4 py-2.5 text-left text-xs sm:text-sm flex items-center justify-between transition ${state.selectedArtistFilter === 'all' ? 'bg-[#FA243C]/20 text-[#FA243C] font-bold' : 'text-neutral-200 hover:bg-white/[0.07]'}">
+                  <span>All Artists (${ARTISTS_DIRECTORY.length})</span>
+                  ${state.selectedArtistFilter === 'all' ? '<span>✓</span>' : ''}
+                </button>
+                ${ARTISTS_DIRECTORY.map(ar => {
+                  const isSel = state.selectedArtistFilter === ar.id;
+                  return `
+                    <button type="button" onclick="selectLibraryArtistFilter('${ar.id}')"
+                      class="w-full px-4 py-2.5 text-left text-xs sm:text-sm flex items-center justify-between transition ${isSel ? 'bg-[#FA243C]/20 text-[#FA243C] font-bold' : 'text-neutral-200 hover:bg-white/[0.07]'}">
+                      <span class="truncate">${escapeHtml(ar.name)}</span>
+                      ${isSel ? '<span>✓</span>' : ''}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
           </div>
 
           <div id="library-results-area" class="space-y-8">
@@ -2633,6 +2684,31 @@
         </div>
       `;
     }
+
+    function toggleLibraryArtistDropdown(ev) {
+      if (ev) ev.stopPropagation();
+      libraryArtistDropdownOpen = !libraryArtistDropdownOpen;
+      const menu = document.getElementById('library-artist-dropdown-menu');
+      const chev = document.getElementById('library-artist-dropdown-chevron');
+      if (menu) menu.classList.toggle('hidden', !libraryArtistDropdownOpen);
+      if (chev) chev.classList.toggle('rotate-180', libraryArtistDropdownOpen);
+    }
+
+    function selectLibraryArtistFilter(artistId) {
+      state.selectedArtistFilter = artistId || 'all';
+      libraryArtistDropdownOpen = false;
+      renderCurrentView();
+    }
+
+    document.addEventListener('click', (ev) => {
+      if (!libraryArtistDropdownOpen) return;
+      const wrap = document.getElementById('library-artist-dropdown-wrap');
+      if (wrap && !wrap.contains(ev.target)) {
+        libraryArtistDropdownOpen = false;
+        document.getElementById('library-artist-dropdown-menu')?.classList.add('hidden');
+        document.getElementById('library-artist-dropdown-chevron')?.classList.remove('rotate-180');
+      }
+    });
 
     function handleLibraryFilterInput(val) {
       state.albumFilterQuery = val;
@@ -3624,7 +3700,11 @@
           renderSidebarArtists();
           renderSidebarAlbums();
           if (state.currentView === 'search') renderSearchResults();
-          else renderCurrentView();
+          else if (state.currentView === 'all-albums') {
+            const subEl = document.getElementById('library-counts-subtitle');
+            if (subEl) subEl.textContent = `${state.albums.length} Albums • ${state.playlists.length} Playlists`;
+            handleLibraryFilterInput(state.albumFilterQuery);
+          } else renderCurrentView();
         }
       } catch (e) {}
     }
