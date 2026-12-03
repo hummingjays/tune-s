@@ -231,7 +231,7 @@
           <div class="px-3 mb-1.5 flex items-center justify-between">
             <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-500">Playlists</span>
             <div class="flex items-center gap-2">
-              <button onclick="openImportPlaylistModal()" title="Import Playlist from Link or Code" class="text-[11px] font-bold text-emerald-400 hover:underline">Import</button>
+              <button onclick="openAddSharedPlaylistModal()" title="Add Shared Playlist Link or Code from Another Browser" class="text-[11px] font-bold text-emerald-400 hover:underline">+ Add Code</button>
               <button onclick="openCreatePlaylistModal()" title="New Playlist" class="text-xs font-bold text-[#FA243C] hover:underline">+ New</button>
             </div>
           </div>
@@ -704,15 +704,27 @@
   </div>
 
   <!-- Import Playlist Modal (From Another User, Browser, Spotify, Apple Music, or YouTube Music) -->
-  <div id="import-playlist-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 backdrop-blur-md p-4">
-    <div class="bg-[#1B1B22] border border-white/12 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
+  <div id="import-playlist-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 backdrop-blur-md p-4 overflow-y-auto">
+    <div class="bg-[#1B1B22] border border-white/12 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 my-auto">
       <div class="flex items-center justify-between">
         <div>
-          <h3 class="text-lg font-extrabold text-white">Import Playlist</h3>
-          <p class="text-[11px] text-neutral-400">Import from Spotify, Apple Music, YouTube Music, or a tune-S share link</p>
+          <h3 class="text-lg font-extrabold text-white">Add / Import Playlist</h3>
+          <p class="text-[11px] text-neutral-400">Add a shared tune-S playlist from another browser, or import from Spotify, Apple Music &amp; YouTube Music</p>
         </div>
         <button onclick="closeImportPlaylistModal()" class="text-neutral-400 hover:text-white p-1.5 rounded-full hover:bg-white/10 transition">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <!-- Mode Switcher Tabs: Add Shared tune-S Playlist vs Import from Other Music Apps -->
+      <div class="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-black/50 border border-white/10">
+        <button type="button" id="import-tab-tunes" onclick="switchImportModalTab('tunes')"
+          class="py-2 px-3 rounded-xl text-xs font-extrabold transition bg-[#FA243C] text-white shadow">
+          tune-S Share Link / Code
+        </button>
+        <button type="button" id="import-tab-external" onclick="switchImportModalTab('external')"
+          class="py-2 px-3 rounded-xl text-xs font-bold transition text-neutral-300 hover:text-white">
+          Spotify / Apple / YT
         </button>
       </div>
 
@@ -723,8 +735,8 @@
       </div>
 
       <div class="space-y-2">
-        <label for="import-playlist-input" class="block text-xs font-semibold text-neutral-300">Spotify / Apple Music / YouTube Music Link, CSV, or Song List</label>
-        <textarea id="import-playlist-input" rows="4" placeholder="Paste Spotify / Apple Music / YouTube Music playlist URL, exported CSV, or lines like:&#10;Munbe Vaa - Sillunu Oru Kaadhal&#10;Vaseegara - Minnale&#10;or a tune-S share link..."
+        <label id="import-playlist-input-label" for="import-playlist-input" class="block text-xs font-semibold text-neutral-300">Paste tune-S Share Link or Code (TUNES-PL-...)</label>
+        <textarea id="import-playlist-input" rows="4" placeholder="Paste the tune-S Share Link (?pl=...) or Playlist Code (TUNES-PL-...) copied from another browser or user..."
           oninput="previewIncomingPlaylistImport()"
           class="w-full bg-black/45 border border-white/15 focus:border-[#FA243C] rounded-2xl px-3.5 py-2.5 text-xs font-mono text-white placeholder-neutral-500 outline-none transition resize-none"></textarea>
         <div id="import-playlist-status" class="hidden text-[11px] font-medium text-amber-300"></div>
@@ -733,7 +745,7 @@
 
       <div id="import-playlist-preview-box" class="hidden rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-2">
         <div class="flex items-center justify-between gap-2">
-          <span id="import-preview-source-badge" class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">Ready to Import</span>
+          <span id="import-preview-source-badge" class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">Ready to Add</span>
           <span id="import-preview-match-ratio" class="text-[10px] font-bold text-neutral-300"></span>
         </div>
         <div id="import-preview-name" class="text-sm font-extrabold text-white truncate"></div>
@@ -747,8 +759,8 @@
         </button>
         <div class="flex items-center gap-2">
           <button type="button" onclick="closeImportPlaylistModal()" class="px-4 py-2 rounded-xl text-xs font-semibold text-neutral-300 hover:bg-white/10 transition">Cancel</button>
-          <button type="button" onclick="confirmImportPlaylistFromModal()" class="px-5 py-2 rounded-xl text-xs font-extrabold bg-[#FA243C] hover:bg-[#E01E34] text-white shadow-lg shadow-[#FA243C]/25 transition">
-            Import Playlist
+          <button type="button" id="import-playlist-confirm-btn" onclick="confirmImportPlaylistFromModal()" class="px-5 py-2 rounded-xl text-xs font-extrabold bg-[#FA243C] hover:bg-[#E01E34] text-white shadow-lg shadow-[#FA243C]/25 transition">
+            Add Playlist
           </button>
         </div>
       </div>
@@ -918,6 +930,31 @@
           <div id="share-preview-meta" class="text-[10px] text-neutral-400 truncate mt-0.5"></div>
         </div>
       </div>
+
+      <!-- Cross-Browser Share Link & Portable Code Box -->
+      <div id="share-link-code-section" class="space-y-2.5 rounded-2xl bg-black/40 border border-white/10 p-3.5">
+        <div class="space-y-1">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] font-extrabold uppercase tracking-wider text-neutral-400">Short Share Link</span>
+            <button type="button" onclick="copyShareLinkToClipboard()" class="text-[11px] font-bold text-[#FA243C] hover:underline">Copy Link</button>
+          </div>
+          <input id="share-url-display-input" type="text" readonly onclick="this.select()"
+            class="w-full bg-[#121218] border border-white/10 rounded-xl px-3 py-2 text-[11px] font-mono text-neutral-200 outline-none select-all" />
+        </div>
+
+        <div id="share-playlist-code-box" class="hidden space-y-1 pt-1 border-t border-white/[0.07]">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">Cross-Browser Playlist Code</span>
+            <button type="button" onclick="copySharePlaylistCodeFromModal()" class="text-[11px] font-bold text-emerald-400 hover:underline">Copy Code</button>
+          </div>
+          <input id="share-code-display-input" type="text" readonly onclick="this.select()"
+            class="w-full bg-[#121218] border border-emerald-500/25 rounded-xl px-3 py-2 text-[11px] font-mono text-emerald-300 outline-none select-all" />
+          <p class="text-[10px] text-neutral-400 leading-snug">
+            Open tune-S on another browser, click <strong class="text-neutral-200">+ Add Code</strong> (or <strong class="text-neutral-200">Add Shared Playlist</strong> in Library), and paste this link or code.
+          </p>
+        </div>
+      </div>
+
       <canvas id="share-card-canvas" width="1080" height="1350" class="hidden"></canvas>
       <div class="grid grid-cols-2 gap-2">
         <button type="button" onclick="copyShareLinkToClipboard()" class="py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white transition">Copy Link</button>
@@ -1614,45 +1651,95 @@
       const pl = state.playlists.find(p => p.id === plId);
       if (!pl) return;
       const shareUrl = buildPortablePlaylistShareUrl(pl);
+      const shareCode = encodePlaylistPortableCode(pl);
       openShareModal({
         type: 'PLAYLIST',
+        playlistId: pl.id,
         title: pl.name,
         subtitle: 'tune-S Portable Playlist',
-        meta: `${pl.tracks.length} Songs • Importable on Any Browser`,
+        meta: `${pl.tracks.length} Songs • Works on Any Browser`,
         cover: pl.tracks[0]?.cover || FALLBACK_COVER_ART,
-        shareUrl
+        shareUrl,
+        shareCode
       });
     }
 
     // ==========================================
     // Cross-User / Cross-Browser Playlist Encoding & Importing
     // ==========================================
-    function encodePlaylistPortableCode(pl) {
-      try {
-        const compactTracks = (pl.tracks || []).slice(0, 120).map(tr => ({
-          i: tr.id || '',
+    function bytesToBase64Url(bytes) {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function base64UrlToBytes(b64url) {
+      let b64 = String(b64url || '').replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes;
+    }
+
+    function buildCompactPlaylistRefList(pl) {
+      // Encode each track as a ultra-compact reference:
+      // 1) "cIdx:albSlug:trkIdx" when matched to a catalog album (only ~12 chars per song instead of 250+ chars!)
+      // 2) Fallback compact object only for custom/unmatched tracks
+      return (pl.tracks || []).slice(0, 120).map(tr => {
+        const alb = resolveAlbumForTrack(tr);
+        if (alb) {
+          const cIdx = MULTI_ALBUM_COLLECTIONS.findIndex(c => c.identifier === alb.collectionIdentifier);
+          const prefix = `${alb.collectionIdentifier}::`;
+          const albSlug = alb.id.startsWith(prefix) ? alb.id.slice(prefix.length) : alb.id;
+          const trkIdx = (alb.tracks || []).findIndex(t => t.id === tr.id || (t.url && t.url === tr.url));
+          if (cIdx !== -1 && trkIdx !== -1) {
+            return `${cIdx}:${albSlug}:${trkIdx}`;
+          }
+          if (trkIdx !== -1) {
+            return `~${alb.id}:${trkIdx}`;
+          }
+        }
+        return tr.url ? {
           t: tr.title || 'Track',
           a: tr.artist || 'tune-S',
           b: tr.albumTitle || '',
-          ai: tr.albumId || '',
-          ar: tr.artistId || '',
-          u: tr.url || '',
-          au: tr.altUrl || '',
-          c: isValidRealCoverUrl(tr.cover) ? tr.cover : '',
-          d: tr.duration || 0,
-          cd: tr.codec || 'FLAC',
-          sr: tr.sampleRateKhz || '',
-          bd: tr.bitDepth || ''
-        })).filter(x => x.u);
+          u: tr.url
+        } : null;
+      }).filter(Boolean);
+    }
 
-        const payload = { v: 1, n: pl.name || 'Shared Playlist', s: compactTracks };
+    function encodePlaylistPortableCode(pl) {
+      try {
+        const refs = buildCompactPlaylistRefList(pl);
+        const payload = { n: pl.name || 'Shared Playlist', s: refs };
         const bytes = new TextEncoder().encode(JSON.stringify(payload));
-        let bin = '';
-        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-        const b64url = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-        return `TUNES-PL-${b64url}`;
+        return `TUNES-PL-${bytesToBase64Url(bytes)}`;
       } catch (e) {
         return '';
+      }
+    }
+
+    async function encodeShortPlaylistShareParam(pl) {
+      try {
+        const refs = buildCompactPlaylistRefList(pl);
+        const payload = { n: pl.name || 'Shared Playlist', s: refs };
+        const rawBytes = new TextEncoder().encode(JSON.stringify(payload));
+
+        if (typeof CompressionStream !== 'undefined') {
+          const cs = new CompressionStream('deflate-raw');
+          const writer = cs.writable.getWriter();
+          writer.write(rawBytes);
+          writer.close();
+          const compressedBuf = await new Response(cs.readable).arrayBuffer();
+          const compressedBytes = new Uint8Array(compressedBuf);
+          if (compressedBytes.length < rawBytes.length) {
+            return `z.${bytesToBase64Url(compressedBytes)}`;
+          }
+        }
+        return bytesToBase64Url(rawBytes);
+      } catch (e) {
+        return encodePlaylistPortableCode(pl);
       }
     }
 
@@ -1660,7 +1747,106 @@
       const code = encodePlaylistPortableCode(pl);
       const base = `${window.location.origin}${window.location.pathname}`;
       if (!code) return `${base}?share=playlist&id=${encodeURIComponent(pl.id)}`;
-      return `${base}?share=playlist&pl=${encodeURIComponent(code)}`;
+      return `${base}?pl=${encodeURIComponent(code.replace(/^TUNES-PL-/, ''))}`;
+    }
+
+    async function buildShortPortablePlaylistShareUrl(pl) {
+      const base = `${window.location.origin}${window.location.pathname}`;
+      const shortToken = await encodeShortPlaylistShareParam(pl);
+      if (!shortToken) return buildPortablePlaylistShareUrl(pl);
+      return `${base}?pl=${encodeURIComponent(shortToken)}`;
+    }
+
+    function resolveTrackFromCompactRef(item, idx) {
+      // Compact catalog reference format: "cIdx:albSlug:trkIdx" or "~albumId:trkIdx"
+      if (typeof item === 'string') {
+        if (item.startsWith('~')) {
+          const sep = item.lastIndexOf(':');
+          const albId = item.slice(1, sep);
+          const trkIdx = parseInt(item.slice(sep + 1), 10);
+          const alb = state.albums.find(a => a.id === albId);
+          return alb?.tracks?.[trkIdx] || null;
+        }
+        const parts = item.split(':');
+        if (parts.length >= 3) {
+          const cIdx = parseInt(parts[0], 10);
+          const trkIdx = parseInt(parts[parts.length - 1], 10);
+          const albSlug = parts.slice(1, -1).join(':');
+          const col = MULTI_ALBUM_COLLECTIONS[cIdx];
+          if (col) {
+            const fullAlbId = `${col.identifier}::${albSlug}`;
+            const alb = state.albums.find(a => a.id === fullAlbId);
+            if (alb?.tracks?.[trkIdx]) return alb.tracks[trkIdx];
+          }
+        }
+        return null;
+      }
+
+      // Legacy or fallback object format
+      const existingAlbumTrack = item.i
+        ? state.albums.flatMap(a => a.tracks || []).find(t => t.id === item.i)
+        : null;
+      if (existingAlbumTrack) return existingAlbumTrack;
+
+      const coverUrl = isValidRealCoverUrl(item.c)
+        ? item.c
+        : generateTypographicCover(item.b || item.t || 'Playlist', item.a || 'tune-S');
+
+      return {
+        id: item.i || `imported-tr-${Date.now()}-${idx}`,
+        albumId: item.ai || '',
+        albumTitle: item.b || 'Imported Collection',
+        artistId: item.ar || '',
+        artist: item.a || 'tune-S',
+        cover: coverUrl,
+        title: item.t || `Track ${idx + 1}`,
+        duration: Number(item.d) || 0,
+        codec: item.cd || 'FLAC',
+        sampleRateKhz: item.sr || '',
+        bitDepth: item.bd || '',
+        url: item.u,
+        altUrl: item.au || item.u,
+        formatBadge: buildCompactFormatBadge(item.cd || 'FLAC', item.sr || '', item.bd || '')
+      };
+    }
+
+    async function decodePortablePlaylistPayloadAsync(rawInput) {
+      const text = String(rawInput || '').trim();
+      if (!text) return null;
+
+      let token = text;
+      if (text.includes('pl=')) {
+        try {
+          const urlObj = new URL(text.startsWith('http') ? text : `https://tunes.local/?${text.replace(/^\?/, '')}`);
+          token = urlObj.searchParams.get('pl') || text;
+        } catch (e) {
+          const m = text.match(/[?&]pl=([^&#\s]+)/);
+          if (m) token = decodeURIComponent(m[1]);
+        }
+      }
+
+      if (token.startsWith('z.') && typeof DecompressionStream !== 'undefined') {
+        const compressedBytes = base64UrlToBytes(token.slice(2));
+        const ds = new DecompressionStream('deflate-raw');
+        const writer = ds.writable.getWriter();
+        writer.write(compressedBytes);
+        writer.close();
+        const decompressedBuf = await new Response(ds.readable).arrayBuffer();
+        const jsonStr = new TextDecoder().decode(new Uint8Array(decompressedBuf));
+        const payload = JSON.parse(jsonStr);
+        if (payload && Array.isArray(payload.s)) {
+          const hydratedTracks = payload.s
+            .map((item, idx) => resolveTrackFromCompactRef(item, idx))
+            .filter(t => t && t.url);
+          return {
+            name: String(payload.n || 'Imported Playlist').trim(),
+            tracks: hydratedTracks,
+            rawRefs: payload.s
+          };
+        }
+      }
+
+      return decodePortablePlaylistPayload(token);
     }
 
     function decodePortablePlaylistPayload(rawInput) {
@@ -1678,60 +1864,63 @@
         }
       }
 
-      if (token.startsWith('{')) {
-        const parsedJson = JSON.parse(token);
-        if (parsedJson && Array.isArray(parsedJson.tracks)) {
+      token = token.replace(/^TUNES-PL-/i, '').trim();
+      if (!token) return null;
+
+      try {
+        const bytes = base64UrlToBytes(token);
+        const jsonStr = new TextDecoder().decode(bytes);
+        const payload = JSON.parse(jsonStr);
+        if (payload && Array.isArray(payload.s)) {
+          const hydratedTracks = payload.s
+            .map((item, idx) => resolveTrackFromCompactRef(item, idx))
+            .filter(t => t && t.url);
           return {
-            name: String(parsedJson.name || 'Imported Playlist').trim(),
-            tracks: parsedJson.tracks.filter(t => t && t.url)
+            name: String(payload.n || 'Imported Playlist').trim(),
+            tracks: hydratedTracks,
+            rawRefs: payload.s
           };
         }
-      }
+      } catch (e) {}
 
-      const b64part = token.startsWith('TUNES-PL-') ? token.slice('TUNES-PL-'.length) : token;
-      let b64 = b64part.replace(/-/g, '+').replace(/_/g, '/');
-      while (b64.length % 4) b64 += '=';
-      const bin = atob(b64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const payload = JSON.parse(new TextDecoder().decode(bytes));
-      if (!payload || !Array.isArray(payload.s)) return null;
-
-      const hydratedTracks = payload.s.map((item, idx) => {
-        const existingAlbumTrack = item.i
-          ? state.albums.flatMap(a => a.tracks || []).find(t => t.id === item.i)
-          : null;
-        if (existingAlbumTrack) return existingAlbumTrack;
-
-        const coverUrl = isValidRealCoverUrl(item.c)
-          ? item.c
-          : generateTypographicCover(item.b || item.t || 'Playlist', item.a || 'tune-S');
-
-        return {
-          id: item.i || `imported-tr-${Date.now()}-${idx}`,
-          albumId: item.ai || '',
-          albumTitle: item.b || 'Imported Collection',
-          artistId: item.ar || '',
-          artist: item.a || 'tune-S',
-          cover: coverUrl,
-          title: item.t || `Track ${idx + 1}`,
-          duration: Number(item.d) || 0,
-          codec: item.cd || 'FLAC',
-          sampleRateKhz: item.sr || '',
-          bitDepth: item.bd || '',
-          url: item.u,
-          altUrl: item.au || item.u,
-          formatBadge: buildCompactFormatBadge(item.cd || 'FLAC', item.sr || '', item.bd || '')
-        };
-      }).filter(t => t.url);
-
-      return {
-        name: String(payload.n || 'Imported Playlist').trim(),
-        tracks: hydratedTracks
-      };
+      return null;
     }
 
-    function openImportPlaylistModal(prefillValue = '') {
+    let activeImportModalTab = 'tunes';
+
+    function switchImportModalTab(tab) {
+      activeImportModalTab = tab === 'external' ? 'external' : 'tunes';
+      const tunesBtn = document.getElementById('import-tab-tunes');
+      const extBtn = document.getElementById('import-tab-external');
+      const label = document.getElementById('import-playlist-input-label');
+      const inp = document.getElementById('import-playlist-input');
+      const confirmBtn = document.getElementById('import-playlist-confirm-btn');
+
+      if (activeImportModalTab === 'tunes') {
+        tunesBtn?.classList.add('bg-[#FA243C]', 'text-white', 'shadow');
+        tunesBtn?.classList.remove('text-neutral-300');
+        extBtn?.classList.remove('bg-[#FA243C]', 'text-white', 'shadow');
+        extBtn?.classList.add('text-neutral-300');
+        if (label) label.textContent = 'Paste tune-S Share Link or Code (TUNES-PL-...)';
+        if (inp) inp.placeholder = 'Paste the tune-S Share Link (?pl=...) or Playlist Code (TUNES-PL-...) copied from another browser or user...';
+        if (confirmBtn) confirmBtn.textContent = 'Add Playlist';
+      } else {
+        extBtn?.classList.add('bg-[#FA243C]', 'text-white', 'shadow');
+        extBtn?.classList.remove('text-neutral-300');
+        tunesBtn?.classList.remove('bg-[#FA243C]', 'text-white', 'shadow');
+        tunesBtn?.classList.add('text-neutral-300');
+        if (label) label.textContent = 'Spotify / Apple Music / YouTube Music Link, CSV, or Song List';
+        if (inp) inp.placeholder = 'Paste Spotify / Apple Music / YouTube Music playlist URL, exported CSV, or lines like:\nMunbe Vaa - Sillunu Oru Kaadhal\nVaseegara - Minnale';
+        if (confirmBtn) confirmBtn.textContent = 'Import Playlist';
+      }
+      previewIncomingPlaylistImport();
+    }
+
+    function openAddSharedPlaylistModal(prefillValue = '') {
+      openImportPlaylistModal(prefillValue, 'tunes');
+    }
+
+    function openImportPlaylistModal(prefillValue = '', defaultTab = 'tunes') {
       const modal = document.getElementById('import-playlist-modal');
       const inp = document.getElementById('import-playlist-input');
       const nameInp = document.getElementById('import-playlist-name-input');
@@ -1744,6 +1933,7 @@
       err?.classList.add('hidden');
       statusEl?.classList.add('hidden');
       preview?.classList.add('hidden');
+      switchImportModalTab(defaultTab);
       modal?.classList.remove('hidden');
       modal?.classList.add('flex');
       if (prefillValue) previewIncomingPlaylistImport();
@@ -1974,15 +2164,15 @@
 
       // 1. First try native tune-S portable link / code / JSON
       try {
-        const decoded = decodePortablePlaylistPayload(raw);
+        const decoded = await decodePortablePlaylistPayloadAsync(raw);
         if (decoded && decoded.tracks.length) {
           if (customName) decoded.name = customName;
           cachedResolvedImportPayload = decoded;
           err?.classList.add('hidden');
           statusEl?.classList.add('hidden');
           preview?.classList.remove('hidden');
-          document.getElementById('import-preview-source-badge').textContent = 'tune-S Share Link';
-          document.getElementById('import-preview-match-ratio').textContent = `${decoded.tracks.length}/${decoded.tracks.length} matched`;
+          document.getElementById('import-preview-source-badge').textContent = 'tune-S Shared Playlist';
+          document.getElementById('import-preview-match-ratio').textContent = `${decoded.tracks.length}/${decoded.tracks.length} ready`;
           document.getElementById('import-preview-name').textContent = decoded.name;
           document.getElementById('import-preview-meta').textContent = `${decoded.tracks.length} songs ready to save to this browser`;
           document.getElementById('import-preview-tracks-list').innerHTML = decoded.tracks.slice(0, 8)
@@ -2079,9 +2269,38 @@
       document.getElementById('share-preview-title').textContent = payload.title;
       document.getElementById('share-preview-subtitle').textContent = payload.subtitle;
       document.getElementById('share-preview-meta').textContent = payload.meta;
+
+      const urlInp = document.getElementById('share-url-display-input');
+      const codeBox = document.getElementById('share-playlist-code-box');
+      const codeInp = document.getElementById('share-code-display-input');
+
+      if (urlInp) urlInp.value = payload.shareUrl || '';
+      if (payload.type === 'PLAYLIST' && payload.shareCode) {
+        codeBox?.classList.remove('hidden');
+        if (codeInp) codeInp.value = payload.shareCode;
+        // Also upgrade to compressed shorter URL asynchronously when supported
+        const plObj = state.playlists.find(p => p.id === payload.playlistId);
+        if (plObj) {
+          buildShortPortablePlaylistShareUrl(plObj).then(shortUrl => {
+            if (shortUrl && currentSharePayload && currentSharePayload.playlistId === plObj.id) {
+              currentSharePayload.shareUrl = shortUrl;
+              if (urlInp) urlInp.value = shortUrl;
+            }
+          }).catch(() => {});
+        }
+      } else {
+        codeBox?.classList.add('hidden');
+        if (codeInp) codeInp.value = '';
+      }
+
       const modal = document.getElementById('share-modal');
       modal?.classList.remove('hidden');
       modal?.classList.add('flex');
+    }
+
+    function copySharePlaylistCodeFromModal() {
+      if (!currentSharePayload?.shareCode) return;
+      copyPlainText(currentSharePayload.shareCode, 'Playlist Code copied! Paste in "+ Add Code" on another browser.');
     }
 
     function closeShareModal() {
@@ -2317,9 +2536,6 @@
       conn.on('open', () => {
         listenTogetherState.partnerConnected = true;
         sendListenTogetherPacket({ type: 'hello', sender: getUserListenTogetherName() });
-        if (listenTogetherState.isHost) {
-          broadcastListenTogetherPlayback('sync-state');
-        }
         updateListenTogetherChromeUI();
       });
       conn.on('data', (data) => {
@@ -2332,13 +2548,22 @@
       });
     }
 
-    function sendListenTogetherPacket(packet) {
-      if (!listenTogetherState.active) return;
-      const payload = { ...packet, roomCode: listenTogetherState.roomCode, sender: getUserListenTogetherName(), ts: Date.now() };
-      try { listenTogetherState.channel?.postMessage(payload); } catch (e) {}
+    function sendListenTogetherPacket(pkt) {
+      if (!listenTogetherState.active || !listenTogetherState.roomCode) return;
+      const envelope = {
+        ...pkt,
+        roomCode: listenTogetherState.roomCode,
+        sender: pkt.sender || getUserListenTogetherName(),
+        ts: Date.now()
+      };
       try {
         if (listenTogetherState.conn && listenTogetherState.conn.open) {
-          listenTogetherState.conn.send(payload);
+          listenTogetherState.conn.send(envelope);
+        }
+      } catch (e) {}
+      try {
+        if (listenTogetherState.channel) {
+          listenTogetherState.channel.postMessage(envelope);
         }
       } catch (e) {}
     }
@@ -2673,11 +2898,12 @@
           if (shareType === 'album' && shareId) {
             state.currentView = 'album';
             state.selectedAlbumId = shareId;
-          } else if (shareType === 'playlist' && encodedPlaylistParam) {
-            const decodedPl = decodePortablePlaylistPayload(encodedPlaylistParam);
-            if (decodedPl && decodedPl.tracks.length) {
-              importDecodedPlaylistIntoLibrary(decodedPl, true);
-            }
+          } else if (encodedPlaylistParam) {
+            decodePortablePlaylistPayloadAsync(encodedPlaylistParam).then(decodedPl => {
+              if (decodedPl && decodedPl.tracks.length) {
+                importDecodedPlaylistIntoLibrary(decodedPl, true);
+              }
+            }).catch(() => {});
           }
           const roomParam = params.get('room');
           if (roomParam) {
@@ -3558,7 +3784,8 @@
             <div class="flex flex-wrap items-center gap-2">
               <button onclick="openLibraryView()" class="px-4 py-2 rounded-full bg-[#FA243C] text-white text-xs font-bold shadow">Albums (${state.albums.length})</button>
               <button onclick="switchView('all-songs')" class="px-4 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-neutral-200 text-xs font-bold transition">Songs (${totalTracksCount})</button>
-              <button onclick="openImportPlaylistModal()" class="px-4 py-2 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-bold transition">Import Playlist</button>
+              <button onclick="openAddSharedPlaylistModal()" class="px-4 py-2 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-bold transition">+ Add Shared Playlist</button>
+              <button onclick="openImportPlaylistModal('', 'external')" class="px-4 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-neutral-200 text-xs font-bold transition">Import Spotify / Apple / YT</button>
               <button onclick="openCreatePlaylistModal()" class="px-4 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-neutral-200 text-xs font-bold transition">+ New Playlist</button>
             </div>
           </div>
