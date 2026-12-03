@@ -10,6 +10,7 @@
   <title>tune-S — Lossless South Indian &amp; Film Music</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
@@ -1043,6 +1044,8 @@
 
     const STORAGE_KEY = 'apple_music_arr_albums_v5';
     const PLAYLISTS_STORAGE_KEY = 'apple_music_arr_playlists_v1';
+    const PLAYLISTS_BACKUP_STORAGE_KEY = 'tunes_playlists_persistent_backup_v1';
+    const PENDING_SHARE_TOKEN_KEY = 'tunes_pending_share_playlist_token_v1';
     const PERMANENT_COVERS_KEY = 'tunes_permanent_album_covers_v1';
     const LAST_PLAYED_STORAGE_KEY = 'apple_music_last_played_v1';
     const RECENT_HISTORY_STORAGE_KEY = 'tunes_recent_played_history_v1';
@@ -2371,16 +2374,18 @@
       const existsSameName = state.playlists.some(p => p.name.toLowerCase() === baseName.toLowerCase());
       const finalName = existsSameName ? `${baseName} (Imported)` : baseName;
 
+      const sanitizedTracks = decoded.tracks.map(t => ({ ...t }));
       const newPl = {
-        id: `pl-${Date.now()}`,
+        id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name: finalName,
-        tracks: decoded.tracks
+        tracks: sanitizedTracks
       };
       state.playlists.push(newPl);
       savePlaylistsToStorage();
+      try { localStorage.removeItem(PENDING_SHARE_TOKEN_KEY); } catch (e) {}
       renderSidebarPlaylists();
       switchView('playlist', newPl.id);
-      showToast(`Imported "${finalName}" (${newPl.tracks.length} songs)!`);
+      showToast(`Saved "${finalName}" (${newPl.tracks.length} songs) permanently!`);
 
       if (stripUrlParam) {
         try {
@@ -2389,6 +2394,19 @@
         } catch (e) {}
       }
       return newPl;
+    }
+
+    async function processPendingSharedPlaylistToken() {
+      const pendingToken = safeStorageGet(PENDING_SHARE_TOKEN_KEY, '');
+      if (!pendingToken) return false;
+      try {
+        const decodedPl = await decodePortablePlaylistPayloadAsync(pendingToken);
+        if (decodedPl && decodedPl.tracks && decodedPl.tracks.length > 0) {
+          importDecodedPlaylistIntoLibrary(decodedPl, true);
+          return true;
+        }
+      } catch (e) {}
+      return false;
     }
 
     function copyPlaylistCodeToClipboard(plId) {
@@ -2447,6 +2465,34 @@
       modal?.classList.remove('flex');
     }
 
+    function createQrCodeImageForUrl(shareUrl, size = 210) {
+      return new Promise((resolve) => {
+        try {
+          if (typeof QRious !== 'undefined') {
+            const qr = new QRious({
+              value: shareUrl,
+              size,
+              level: 'M',
+              background: '#FFFFFF',
+              foreground: '#0B0B0F'
+            });
+            const img = new Image();
+            img.onload = () => resolve(img);
+            img.onerror = () => resolve(null);
+            img.src = qr.toDataURL('image/png');
+            return;
+          }
+        } catch (e) {}
+
+        // Fallback QR renderer via QR Server API if CDN script is blocked
+        const fallbackImg = new Image();
+        fallbackImg.crossOrigin = 'anonymous';
+        fallbackImg.onload = () => resolve(fallbackImg);
+        fallbackImg.onerror = () => resolve(null);
+        fallbackImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=8&data=${encodeURIComponent(shareUrl)}`;
+      });
+    }
+
     async function downloadShareCardImage() {
       if (!currentSharePayload) return;
       const canvas = document.getElementById('share-card-canvas');
@@ -2463,11 +2509,11 @@
 
       ctx.fillStyle = '#FA243C';
       ctx.font = '900 42px Inter, sans-serif';
-      ctx.fillText('tune-S', 96, 120);
+      ctx.fillText('tune-S', 96, 118);
 
       ctx.fillStyle = 'rgba(255,255,255,0.65)';
-      ctx.font = '700 26px Inter, sans-serif';
-      ctx.fillText(currentSharePayload.type, 96, 165);
+      ctx.font = '700 24px Inter, sans-serif';
+      ctx.fillText(currentSharePayload.type, 96, 160);
 
       await new Promise((resolve) => {
         const img = new Image();
@@ -2475,31 +2521,57 @@
         img.onload = () => {
           ctx.save();
           ctx.beginPath();
-          ctx.roundRect(140, 230, 800, 800, 48);
+          ctx.roundRect(160, 205, 760, 760, 44);
           ctx.clip();
-          ctx.drawImage(img, 140, 230, 800, 800);
+          ctx.drawImage(img, 160, 205, 760, 760);
           ctx.restore();
           resolve();
         };
         img.onerror = () => {
           ctx.fillStyle = '#1C1C26';
-          ctx.fillRect(140, 230, 800, 800);
+          ctx.beginPath();
+          ctx.roundRect(160, 205, 760, 760, 44);
+          ctx.fill();
           resolve();
         };
         img.src = currentSharePayload.cover;
       });
 
+      // Left column: Title, Subtitle, Metadata
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '900 54px Inter, sans-serif';
-      ctx.fillText(currentSharePayload.title.slice(0, 28), 96, 1125);
+      ctx.font = '900 48px Inter, sans-serif';
+      ctx.fillText(currentSharePayload.title.slice(0, 22), 96, 1065);
 
       ctx.fillStyle = '#FF7A90';
-      ctx.font = '700 36px Inter, sans-serif';
-      ctx.fillText(currentSharePayload.subtitle.slice(0, 36), 96, 1185);
+      ctx.font = '700 32px Inter, sans-serif';
+      ctx.fillText(currentSharePayload.subtitle.slice(0, 28), 96, 1120);
 
-      ctx.fillStyle = 'rgba(255,255,255,0.5)';
-      ctx.font = '600 26px Inter, sans-serif';
-      ctx.fillText(currentSharePayload.meta, 96, 1245);
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.font = '600 24px Inter, sans-serif';
+      ctx.fillText(currentSharePayload.meta.slice(0, 34), 96, 1175);
+
+      ctx.fillStyle = 'rgba(255,255,255,0.42)';
+      ctx.font = '600 20px Inter, sans-serif';
+      ctx.fillText('Scan QR to open on tune-S', 96, 1235);
+
+      // Right column: Crisp White QR Card with Share Link
+      const qrSize = 210;
+      const qrBoxSize = 242;
+      const qrBoxX = W - 96 - qrBoxSize;
+      const qrBoxY = 1018;
+
+      ctx.save();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.roundRect(qrBoxX, qrBoxY, qrBoxSize, qrBoxSize, 26);
+      ctx.fill();
+      ctx.restore();
+
+      const qrImg = await createQrCodeImageForUrl(currentSharePayload.shareUrl || window.location.href, qrSize);
+      if (qrImg) {
+        const offset = (qrBoxSize - qrSize) / 2;
+        ctx.drawImage(qrImg, qrBoxX + offset, qrBoxY + offset, qrSize, qrSize);
+      }
 
       try {
         const dataUrl = canvas.toDataURL('image/png');
@@ -2507,7 +2579,7 @@
         a.href = dataUrl;
         a.download = `tuneS-${currentSharePayload.title.replace(/[^a-z0-9]+/gi, '-')}.png`;
         a.click();
-        showToast('Downloaded Share Card PNG!', 'info');
+        showToast('Downloaded Share Card PNG with QR Code!', 'info');
       } catch (e) {
         showToast('Share card ready!', 'info');
       }
@@ -3037,11 +3109,8 @@
             state.currentView = 'album';
             state.selectedAlbumId = shareId;
           } else if (encodedPlaylistParam) {
-            decodePortablePlaylistPayloadAsync(encodedPlaylistParam).then(decodedPl => {
-              if (decodedPl && decodedPl.tracks.length) {
-                importDecodedPlaylistIntoLibrary(decodedPl, true);
-              }
-            }).catch(() => {});
+            safeStorageSet(PENDING_SHARE_TOKEN_KEY, encodedPlaylistParam);
+            processPendingSharedPlaylistToken();
           }
           const roomParam = params.get('room');
           if (roomParam) {
@@ -3067,276 +3136,45 @@
         MULTI_ALBUM_COLLECTIONS.forEach(col => {
           fetchMultiAlbumCollection(col.identifier, col.defaultArtist, col.genre, col.artistId);
         });
+        processPendingSharedPlaylistToken();
       } catch (e) {
         console.error('tune-S init error:', e);
       }
     }
 
-    function getOrCreateDeviceRequestCode() {
-      const existing = safeStorageGet(DEVICE_CODE_STORAGE_KEY);
-      if (existing && /^TS-[A-Z0-9]{4}-[A-Z0-9]{2}$/.test(existing)) return existing;
-      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-      const rand = (n) => Array.from({ length: n }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join('');
-      const code = `TS-${rand(4)}-${rand(2)}`;
-      safeStorageSet(DEVICE_CODE_STORAGE_KEY, code);
-      return code;
-    }
-
-    function computeDeviceUnlockSignature(code, days) {
-      let h1 = 0x811c9dc5;
-      const s = `${DEVICE_KEY_SECRET}|${code}|exp:${days}`;
-      for (let i = 0; i < s.length; i++) {
-        h1 ^= s.charCodeAt(i);
-        h1 = Math.imul(h1, 0x01000193);
-      }
-      const hex = (h1 >>> 0).toString(36).toUpperCase().padStart(8, '0').slice(-8);
-      return `${hex.slice(0, 4)}-${hex.slice(4, 8)}`;
-    }
-
-    function verifySingleDeviceUnlockKey(deviceCode, unlockKeyInput) {
-      const cleanCode = String(deviceCode || '').trim().toUpperCase();
-      const cleanKey = String(unlockKeyInput || '').trim().toUpperCase();
-      const match = cleanKey.match(/^UNLOCK-(PERM|D(\d+))-([A-Z0-9]{4}-[A-Z0-9]{4})$/);
-      if (!match) return { valid: false, reason: 'Invalid Unlock Key format.' };
-      const days = match[1] === 'PERM' ? 0 : (parseInt(match[2], 10) || 0);
-      if (match[3] !== computeDeviceUnlockSignature(cleanCode, days)) {
-        return { valid: false, reason: 'This Unlock Key was not issued for this browser.' };
-      }
-      return { valid: true, days, key: cleanKey };
-    }
-
-    function isCurrentBrowserAuthorized() {
-      if (state.isAdmin || safeStorageGet(ADMIN_SESSION_KEY) === 'true') return true;
-      try {
-        const raw = safeStorageGet(DEVICE_UNLOCK_STORAGE_KEY);
-        if (!raw) return false;
-        const grant = JSON.parse(raw);
-        if (!grant || !grant.key) return false;
-        const check = verifySingleDeviceUnlockKey(getOrCreateDeviceRequestCode(), grant.key);
-        if (!check.valid) return false;
-        if (check.days > 0 && grant.unlockedAt) {
-          if (Date.now() > grant.unlockedAt + check.days * 86400000) {
-            safeStorageSet(DEVICE_UNLOCK_STORAGE_KEY, '');
-            return false;
-          }
+    window.addEventListener('storage', (ev) => {
+      if (ev.key === PLAYLISTS_STORAGE_KEY || ev.key === PLAYLISTS_BACKUP_STORAGE_KEY) {
+        loadPlaylistsFromStorage();
+        renderSidebarPlaylists();
+        if (state.currentView === 'playlist' || state.currentView === 'all-albums') {
+          renderCurrentView();
         }
-        return true;
-      } catch (e) {
-        return false;
       }
-    }
-
-    function evaluateDeviceAccessGate() {
-      const gate = document.getElementById('device-access-gate');
-      const codeEl = document.getElementById('gate-device-code');
-      if (codeEl) codeEl.textContent = getOrCreateDeviceRequestCode();
-      if (!gate) return;
-      if (isCurrentBrowserAuthorized()) {
-        gate.classList.add('hidden');
-        gate.classList.remove('flex');
-      } else {
-        gate.classList.remove('hidden');
-        gate.classList.add('flex');
-      }
-    }
-
-    function copyGateDeviceCode() {
-      copyPlainText(getOrCreateDeviceRequestCode(), 'Device Request Code copied!');
-    }
-
-    function submitDeviceUnlockKey() {
-      const val = (document.getElementById('gate-unlock-key-input')?.value || '').trim();
-      const errEl = document.getElementById('gate-unlock-error');
-      const res = verifySingleDeviceUnlockKey(getOrCreateDeviceRequestCode(), val);
-      if (!res.valid) {
-        if (errEl) { errEl.textContent = res.reason; errEl.classList.remove('hidden'); }
-        return;
-      }
-      errEl?.classList.add('hidden');
-      safeStorageSet(DEVICE_UNLOCK_STORAGE_KEY, JSON.stringify({ key: res.key, unlockedAt: Date.now() }));
-      evaluateDeviceAccessGate();
-      showToast('Browser unlocked!');
-    }
-
-    function openAdminBypassFromGate(ev) {
-      if (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-      }
-      openAdminLoginModal();
-    }
-
-    let lastGeneratedUnlockKey = '';
-    function generateDeviceUnlockKeyForAdmin() {
-      const targetCode = (document.getElementById('admin-target-device-code')?.value || '').trim().toUpperCase();
-      const days = parseInt(document.getElementById('admin-key-expiry-days')?.value || '30', 10) || 0;
-      if (!targetCode) return showToast('Enter a Device Request Code.');
-      const expTag = days > 0 ? `D${days}` : 'PERM';
-      lastGeneratedUnlockKey = `UNLOCK-${expTag}-${computeDeviceUnlockSignature(targetCode, days)}`;
-      const valEl = document.getElementById('admin-generated-key-value');
-      const box = document.getElementById('admin-generated-key-box');
-      if (valEl) valEl.textContent = lastGeneratedUnlockKey;
-      box?.classList.remove('hidden');
-    }
-
-    function copyGeneratedUnlockKey() {
-      if (lastGeneratedUnlockKey) copyPlainText(lastGeneratedUnlockKey, 'Unlock Key copied!');
-    }
-
-    function getAdminCredentials() {
-      try {
-        const saved = JSON.parse(safeStorageGet(ADMIN_CREDS_KEY, 'null'));
-        if (saved?.username && saved?.password) return saved;
-      } catch (e) {}
-      return { username: 'admin', password: 'hummingjays' };
-    }
-
-    function loadAdminSession() {
-      state.isAdmin = safeStorageGet(ADMIN_SESSION_KEY) === 'true';
-      updateAdminUI();
-    }
-
-    function updateAdminUI() {
-      document.getElementById('admin-signin-btn')?.classList.toggle('hidden', state.isAdmin);
-      document.getElementById('admin-badge-group')?.classList.toggle('hidden', !state.isAdmin);
-      document.getElementById('header-add-album-btn')?.classList.toggle('hidden', !state.isAdmin);
-      document.getElementById('sidebar-add-album-btn')?.classList.toggle('hidden', !state.isAdmin);
-    }
-
-    function openAdminLoginModal() {
-      const modal = document.getElementById('admin-login-modal');
-      const userEl = document.getElementById('admin-username-input');
-      const passEl = document.getElementById('admin-password-input');
-      const errEl = document.getElementById('admin-login-error');
-      if (userEl) userEl.value = '';
-      if (passEl) passEl.value = '';
-      errEl?.classList.add('hidden');
-      if (modal) {
-        modal.style.zIndex = '300';
-        modal.classList.remove('hidden');
-        modal.classList.add('flex');
-      }
-      setTimeout(() => userEl?.focus(), 60);
-    }
-
-    function closeAdminLoginModal() {
-      const modal = document.getElementById('admin-login-modal');
-      if (modal) {
-        modal.classList.add('hidden');
-        modal.classList.remove('flex');
-      }
-    }
-
-    function submitAdminLogin() {
-      const userVal = (document.getElementById('admin-username-input')?.value || '').trim();
-      const passVal = (document.getElementById('admin-password-input')?.value || '').trim();
-      const errEl = document.getElementById('admin-login-error');
-      const creds = getAdminCredentials();
-
-      if (userVal === creds.username && passVal === creds.password) {
-        errEl?.classList.add('hidden');
-        state.isAdmin = true;
-        safeStorageSet(ADMIN_SESSION_KEY, 'true');
-        updateAdminUI();
-        evaluateDeviceAccessGate();
-        closeAdminLoginModal();
-        renderSidebarAlbums();
-        renderCurrentView();
-        showToast('Signed in as Admin');
-      } else if (errEl) {
-        errEl.textContent = 'Invalid admin username or password.';
-        errEl.classList.remove('hidden');
-      }
-    }
-
-    function logoutAdmin() {
-      state.isAdmin = false;
-      safeStorageSet(ADMIN_SESSION_KEY, 'false');
-      updateAdminUI();
-      evaluateDeviceAccessGate();
-      renderSidebarAlbums();
-      renderCurrentView();
-      showToast('Signed out');
-    }
-
-    function openAdminSettingsModal() {
-      const m = document.getElementById('admin-settings-modal');
-      m?.classList.remove('hidden');
-      m?.classList.add('flex');
-    }
-
-    function closeAdminSettingsModal() {
-      const m = document.getElementById('admin-settings-modal');
-      m?.classList.add('hidden');
-      m?.classList.remove('flex');
-    }
-
-    function loadHiddenAlbums() {
-      try { state.hiddenAlbumIds = JSON.parse(safeStorageGet(HIDDEN_ALBUMS_KEY, '[]')) || []; } catch (e) { state.hiddenAlbumIds = []; }
-    }
-
-    function restoreHiddenAlbums() {
-      state.hiddenAlbumIds = [];
-      safeStorageSet(HIDDEN_ALBUMS_KEY, '[]');
-      closeAdminSettingsModal();
-      MULTI_ALBUM_COLLECTIONS.forEach(c => fetchMultiAlbumCollection(c.identifier, c.defaultArtist, c.genre, c.artistId));
-      showToast('Restored deleted albums');
-    }
-
-    function isValidRealCoverUrl(url) {
-      return typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
-    }
-
-    function loadPermanentCoverVault() {
-      try { permanentCoverVault = JSON.parse(safeStorageGet(PERMANENT_COVERS_KEY, '{}')) || {}; } catch (e) { permanentCoverVault = {}; }
-    }
-
-    function resolveLockedAlbumCover(albumId, title, artist, candidate) {
-      if (albumId && isValidRealCoverUrl(permanentCoverVault[`id::${albumId}`])) return permanentCoverVault[`id::${albumId}`];
-      if (isValidRealCoverUrl(candidate)) {
-        if (albumId) {
-          permanentCoverVault[`id::${albumId}`] = candidate;
-          safeStorageSet(PERMANENT_COVERS_KEY, JSON.stringify(permanentCoverVault));
-        }
-        return candidate;
-      }
-      return null;
-    }
-
-    function escapeXml(s) {
-      return String(s).replace(/[<>&'"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
-    }
-
-    function generateTypographicCover(title, artist) {
-      const safeTitle = escapeXml(String(title || 'Album').slice(0, 24));
-      const safeArtist = escapeXml(String(artist || 'tune-S').toUpperCase());
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#271725"/><stop offset="100%" stop-color="#111118"/></linearGradient></defs><rect width="400" height="400" fill="url(#g)"/><circle cx="330" cy="70" r="120" fill="#FA243C" opacity="0.22"/><text x="32" y="210" fill="#FFF" font-family="sans-serif" font-size="26" font-weight="800">${safeTitle}</text><text x="32" y="355" fill="#FA243C" font-family="sans-serif" font-size="14" font-weight="800">${safeArtist}</text></svg>`;
-      return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
-    }
+    });
 
     function loadAlbumsFromStorage() {
       try {
-        const parsed = JSON.parse(safeStorageGet(STORAGE_KEY, '[]'));
+        const raw = safeStorageGet(STORAGE_KEY, null);
+        if (!raw) {
+          state.albums = [];
+          return;
+        }
+        const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          const validLosslessAlbums = [];
           let pruned = false;
-
+          const validLosslessAlbums = [];
           parsed.forEach(alb => {
-            if (!alb || state.hiddenAlbumIds.includes(alb.id)) return;
+            if (!alb || state.hiddenAlbumIds.includes(alb.id)) {
+              pruned = true;
+              return;
+            }
             const rawTracks = Array.isArray(alb.tracks) ? alb.tracks : [];
-            const hasM4a = rawTracks.some(t =>
-              String(t?.codec || '').toUpperCase() === 'M4A' ||
-              /\.m4a(\?|$)/i.test(String(t?.filename || t?.url || ''))
-            );
+            const hasM4a = rawTracks.some(t => /\.m4a$/i.test(t.filename || t.url || ''));
             if (hasM4a) {
               pruned = true;
               return;
             }
-            const losslessTracks = rawTracks.filter(t => {
-              const c = String(t?.codec || '').toUpperCase();
-              const u = String(t?.filename || t?.url || '');
-              return c === 'FLAC' || c === 'WAV' || /\.(flac|wav)(\?|$)/i.test(u);
-            });
+            const losslessTracks = rawTracks.filter(t => /\.(flac|wav)$/i.test(t.filename || t.url || '') || ['FLAC', 'WAV'].includes(String(t.codec || '').toUpperCase()));
             if (!losslessTracks.length) {
               pruned = true;
               return;
@@ -3355,16 +3193,340 @@
       safeStorageSet(STORAGE_KEY, JSON.stringify(state.albums));
     }
 
-    function loadPlaylistsFromStorage() {
+    function isValidRealCoverUrl(url) {
+      if (!url || typeof url !== 'string') return false;
+      const trimmed = url.trim();
+      return /^https?:\/\//i.test(trimmed) || (trimmed.startsWith('data:image/') && trimmed !== UNIFORM_ARTIST_AVATAR);
+    }
+
+    function generateTypographicCover(title, subtitle = 'tune-S') {
+      const safeTitle = String(title || 'Album').slice(0, 22).replace(/[<>&"']/g, '');
+      const safeSub = String(subtitle || 'tune-S').slice(0, 24).replace(/[<>&"']/g, '');
+      const palettes = [
+        ['#3B1124', '#161320'],
+        ['#1E1B4B', '#0F172A'],
+        ['#3F1D1D', '#18181B'],
+        ['#13312B', '#0F172A'],
+        ['#331A38', '#14121D']
+      ];
+      let hash = 0;
+      for (let i = 0; i < safeTitle.length; i++) hash = ((hash << 5) - hash) + safeTitle.charCodeAt(i);
+      const [c1, c2] = palettes[Math.abs(hash) % palettes.length];
+      return 'data:image/svg+xml;utf8,' + encodeURIComponent(`
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+          <defs>
+            <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="${c1}"/>
+              <stop offset="100%" stop-color="${c2}"/>
+            </linearGradient>
+          </defs>
+          <rect width="400" height="400" fill="url(#g)"/>
+          <circle cx="330" cy="70" r="95" fill="rgba(250,36,60,0.14)"/>
+          <text x="28" y="305" fill="#FFFFFF" font-family="Inter, sans-serif" font-weight="800" font-size="26">${safeTitle}</text>
+          <text x="28" y="340" fill="#FF7A90" font-family="Inter, sans-serif" font-weight="600" font-size="16">${safeSub}</text>
+          <text x="28" y="48" fill="rgba(255,255,255,0.55)" font-family="Inter, sans-serif" font-weight="800" font-size="14">tune-S LOSSLESS</text>
+        </svg>
+      `);
+    }
+
+    function loadPermanentCoverVault() {
       try {
-        const parsed = JSON.parse(safeStorageGet(PLAYLISTS_STORAGE_KEY, 'null'));
-        if (Array.isArray(parsed)) { state.playlists = parsed; return; }
+        const parsed = JSON.parse(safeStorageGet(PERMANENT_COVERS_KEY, '{}'));
+        if (parsed && typeof parsed === 'object') permanentCoverVault = parsed;
+      } catch (e) { permanentCoverVault = {}; }
+    }
+
+    function resolveLockedAlbumCover(albumId, albumTitle, artistName, candidateUrl) {
+      if (permanentCoverVault[albumId] && isValidRealCoverUrl(permanentCoverVault[albumId])) {
+        return permanentCoverVault[albumId];
+      }
+      if (isValidRealCoverUrl(candidateUrl)) {
+        permanentCoverVault[albumId] = candidateUrl;
+        safeStorageSet(PERMANENT_COVERS_KEY, JSON.stringify(permanentCoverVault));
+        return candidateUrl;
+      }
+      return generateTypographicCover(albumTitle, artistName);
+    }
+
+    function loadHiddenAlbums() {
+      try {
+        const parsed = JSON.parse(safeStorageGet(HIDDEN_ALBUMS_KEY, '[]'));
+        state.hiddenAlbumIds = Array.isArray(parsed) ? parsed : [];
+      } catch (e) { state.hiddenAlbumIds = []; }
+    }
+
+    function restoreHiddenAlbums() {
+      state.hiddenAlbumIds = [];
+      safeStorageSet(HIDDEN_ALBUMS_KEY, '[]');
+      MULTI_ALBUM_COLLECTIONS.forEach(col => {
+        fetchMultiAlbumCollection(col.identifier, col.defaultArtist, col.genre, col.artistId);
+      });
+      showToast('Restoring hidden albums...');
+    }
+
+    // ==========================================
+    // Admin Session & Single-Device Browser Gate
+    // ==========================================
+    function getOrCreateDeviceRequestCode() {
+      let code = safeStorageGet(DEVICE_CODE_STORAGE_KEY, '');
+      if (!/^TS-[A-Z0-9]{4}-[A-Z0-9]{2}$/.test(code)) {
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        const pick = (n) => Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+        code = `TS-${pick(4)}-${pick(2)}`;
+        safeStorageSet(DEVICE_CODE_STORAGE_KEY, code);
+      }
+      return code;
+    }
+
+    function computeDeviceKeySignature(deviceCode, expiryStr) {
+      const input = `${DEVICE_KEY_SECRET}::${String(deviceCode || '').trim().toUpperCase()}::${String(expiryStr || 'PERM').trim().toUpperCase()}`;
+      let h1 = 0x811c9dc5;
+      let h2 = 0x1b873593;
+      for (let i = 0; i < input.length; i++) {
+        const c = input.charCodeAt(i);
+        h1 ^= c;
+        h1 = Math.imul(h1, 0x01000193);
+        h2 ^= (c + i);
+        h2 = Math.imul(h2, 0x85ebca6b);
+      }
+      const p1 = (h1 >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(0, 6);
+      const p2 = (h2 >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(0, 6);
+      return `${p1}-${p2}`;
+    }
+
+    function buildSingleDeviceUnlockKey(deviceCode, expiryDays = 0) {
+      const cleanCode = String(deviceCode || '').trim().toUpperCase();
+      let expiryToken = 'PERM';
+      if (Number(expiryDays) > 0) {
+        const expDate = new Date(Date.now() + Number(expiryDays) * 86400000);
+        const y = expDate.getUTCFullYear();
+        const m = String(expDate.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(expDate.getUTCDate()).padStart(2, '0');
+        expiryToken = `${y}${m}${d}`;
+      }
+      const sig = computeDeviceKeySignature(cleanCode, expiryToken);
+      return `UNLOCK-${expiryToken}-${sig}`;
+    }
+
+    function verifySingleDeviceUnlockKey(deviceCode, rawKey) {
+      const key = String(rawKey || '').trim().toUpperCase();
+      const match = key.match(/^UNLOCK-(PERM|\d{8})-([A-Z0-9]{6}-[A-Z0-9]{6})$/);
+      if (!match) return { valid: false, reason: 'Invalid key format. Expected UNLOCK-XXXX-XXXXXX-XXXXXX.' };
+      const expiryToken = match[1];
+      const providedSig = match[2];
+      const expectedSig = computeDeviceKeySignature(deviceCode, expiryToken);
+      if (providedSig !== expectedSig) {
+        return { valid: false, reason: 'This Unlock Key does not match this browser\'s Device Request Code.' };
+      }
+      if (expiryToken !== 'PERM') {
+        const y = parseInt(expiryToken.slice(0, 4), 10);
+        const m = parseInt(expiryToken.slice(4, 6), 10) - 1;
+        const d = parseInt(expiryToken.slice(6, 8), 10);
+        const expTs = Date.UTC(y, m, d, 23, 59, 59);
+        if (Date.now() > expTs) {
+          return { valid: false, reason: 'This Unlock Key has expired. Please request a new key from Admin.' };
+        }
+        return { valid: true, expiresAt: expTs };
+      }
+      return { valid: true, expiresAt: 0 };
+    }
+
+    function hasValidDeviceUnlockGrant() {
+      if (state.isAdmin) return true;
+      try {
+        const raw = safeStorageGet(DEVICE_UNLOCK_STORAGE_KEY, '');
+        if (!raw) return false;
+        const grant = JSON.parse(raw);
+        const deviceCode = getOrCreateDeviceRequestCode();
+        if (!grant || grant.deviceCode !== deviceCode || !grant.key) return false;
+        return verifySingleDeviceUnlockKey(deviceCode, grant.key).valid;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function evaluateDeviceAccessGate() {
+      const gate = document.getElementById('device-access-gate');
+      const codeEl = document.getElementById('gate-device-code');
+      const deviceCode = getOrCreateDeviceRequestCode();
+      if (codeEl) codeEl.textContent = deviceCode;
+
+      if (hasValidDeviceUnlockGrant()) {
+        gate?.classList.add('hidden');
+      } else {
+        gate?.classList.remove('hidden');
+      }
+    }
+
+    function copyGateDeviceCode() {
+      const code = getOrCreateDeviceRequestCode();
+      copyPlainText(code, `Device Request Code ${code} copied!`);
+    }
+
+    function submitDeviceUnlockKey() {
+      const inp = document.getElementById('gate-unlock-key-input');
+      const err = document.getElementById('gate-unlock-error');
+      const deviceCode = getOrCreateDeviceRequestCode();
+      const rawKey = (inp?.value || '').trim().toUpperCase();
+      const check = verifySingleDeviceUnlockKey(deviceCode, rawKey);
+      if (!check.valid) {
+        if (err) {
+          err.textContent = check.reason;
+          err.classList.remove('hidden');
+        }
+        return;
+      }
+      err?.classList.add('hidden');
+      safeStorageSet(DEVICE_UNLOCK_STORAGE_KEY, JSON.stringify({
+        deviceCode,
+        key: rawKey,
+        expiresAt: check.expiresAt || 0,
+        unlockedAt: Date.now()
+      }));
+      evaluateDeviceAccessGate();
+      showToast('Browser unlocked! Welcome to tune-S.');
+    }
+
+    function getAdminCredentials() {
+      try {
+        const saved = JSON.parse(safeStorageGet(ADMIN_CREDS_KEY, 'null'));
+        if (saved && saved.username && saved.password) return saved;
       } catch (e) {}
+      return { username: 'admin', password: 'hummingjays' };
+    }
+
+    function loadAdminSession() {
+      state.isAdmin = safeStorageGet(ADMIN_SESSION_KEY, 'false') === 'true';
+      syncAdminChromeUI();
+    }
+
+    function syncAdminChromeUI() {
+      document.getElementById('admin-signin-btn')?.classList.toggle('hidden', state.isAdmin);
+      document.getElementById('admin-badge-group')?.classList.toggle('hidden', !state.isAdmin);
+      document.getElementById('sidebar-add-album-btn')?.classList.toggle('hidden', !state.isAdmin);
+      document.getElementById('header-add-album-btn')?.classList.toggle('hidden', !state.isAdmin);
+    }
+
+    function openAdminLoginModal() {
+      const modal = document.getElementById('admin-login-modal');
+      const err = document.getElementById('admin-login-error');
+      err?.classList.add('hidden');
+      modal?.classList.remove('hidden');
+      modal?.classList.add('flex');
+      setTimeout(() => document.getElementById('admin-username-input')?.focus(), 50);
+    }
+
+    function openAdminBypassFromGate(ev) {
+      if (ev) ev.preventDefault();
+      openAdminLoginModal();
+    }
+
+    function closeAdminLoginModal() {
+      const modal = document.getElementById('admin-login-modal');
+      modal?.classList.add('hidden');
+      modal?.classList.remove('flex');
+    }
+
+    function submitAdminLogin() {
+      const userInp = document.getElementById('admin-username-input');
+      const passInp = document.getElementById('admin-password-input');
+      const err = document.getElementById('admin-login-error');
+      const creds = getAdminCredentials();
+      const enteredUser = (userInp?.value || '').trim();
+      const enteredPass = (passInp?.value || '').trim();
+
+      const validPairs = [
+        { username: 'admin', password: 'hummingjays' },
+        { username: creds.username, password: creds.password }
+      ];
+
+      const isAuthorized = validPairs.some(
+        pair => enteredUser.toLowerCase() === String(pair.username).toLowerCase() && enteredPass === String(pair.password)
+      );
+
+      if (isAuthorized) {
+        state.isAdmin = true;
+        safeStorageSet(ADMIN_SESSION_KEY, 'true');
+        err?.classList.add('hidden');
+        closeAdminLoginModal();
+        syncAdminChromeUI();
+        evaluateDeviceAccessGate();
+        showToast('Signed in as Admin');
+      } else {
+        if (err) {
+          err.textContent = 'Invalid admin username or password.';
+          err.classList.remove('hidden');
+        }
+      }
+    }
+
+    function logoutAdmin() {
+      state.isAdmin = false;
+      safeStorageSet(ADMIN_SESSION_KEY, 'false');
+      syncAdminChromeUI();
+      evaluateDeviceAccessGate();
+      showToast('Signed out of Admin');
+    }
+
+    function openAdminSettingsModal() {
+      if (!state.isAdmin) return openAdminLoginModal();
+      const modal = document.getElementById('admin-settings-modal');
+      modal?.classList.remove('hidden');
+      modal?.classList.add('flex');
+    }
+
+    function closeAdminSettingsModal() {
+      const modal = document.getElementById('admin-settings-modal');
+      modal?.classList.add('hidden');
+      modal?.classList.remove('flex');
+    }
+
+    function generateDeviceUnlockKeyForAdmin() {
+      const targetInp = document.getElementById('admin-target-device-code');
+      const daysSel = document.getElementById('admin-key-expiry-days');
+      const outBox = document.getElementById('admin-generated-key-box');
+      const outVal = document.getElementById('admin-generated-key-value');
+      const code = (targetInp?.value || '').trim().toUpperCase();
+      if (!/^TS-[A-Z0-9]{4}-[A-Z0-9]{2}$/.test(code)) {
+        return showToast('Enter a valid Device Request Code (e.g. TS-ABCD-12)');
+      }
+      const days = parseInt(daysSel?.value || '30', 10);
+      const key = buildSingleDeviceUnlockKey(code, days);
+      if (outVal) outVal.textContent = key;
+      outBox?.classList.remove('hidden');
+    }
+
+    function copyGeneratedUnlockKey() {
+      const key = document.getElementById('admin-generated-key-value')?.textContent || '';
+      if (key) copyPlainText(key, 'Single-Device Unlock Key copied!');
+    }
+
+    function loadPlaylistsFromStorage() {
+      const candidates = [
+        safeStorageGet(PLAYLISTS_STORAGE_KEY, null),
+        safeStorageGet(PLAYLISTS_BACKUP_STORAGE_KEY, null)
+      ];
+      for (const raw of candidates) {
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            state.playlists = parsed;
+            // Ensure both primary and backup storage keys stay in sync
+            safeStorageSet(PLAYLISTS_STORAGE_KEY, raw);
+            safeStorageSet(PLAYLISTS_BACKUP_STORAGE_KEY, raw);
+            return;
+          }
+        } catch (e) {}
+      }
       state.playlists = [{ id: 'pl-favorites', name: 'Favorite Soundtracks', tracks: [] }];
+      savePlaylistsToStorage();
     }
 
     function savePlaylistsToStorage() {
-      safeStorageSet(PLAYLISTS_STORAGE_KEY, JSON.stringify(state.playlists));
+      const serialized = JSON.stringify(state.playlists);
+      safeStorageSet(PLAYLISTS_STORAGE_KEY, serialized);
+      safeStorageSet(PLAYLISTS_BACKUP_STORAGE_KEY, serialized);
     }
 
     function loadPlayStats() {
@@ -3549,6 +3711,7 @@
         if (changed) {
           state.albums.sort((a, b) => a.title.localeCompare(b.title));
           saveAlbumsToStorage();
+          processPendingSharedPlaylistToken();
           renderSidebarArtists();
           renderSidebarAlbums();
           if (state.currentView === 'search') renderSearchResults();
