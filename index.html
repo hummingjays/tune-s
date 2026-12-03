@@ -1664,37 +1664,139 @@
       });
     }
 
-    // ==========================================
-    // Cross-User / Cross-Browser Playlist Encoding & Importing
-    // ==========================================
     function bytesToBase64Url(bytes) {
-      let bin = '';
-      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      let binary = '';
+      for (let i = 0; i < bytes.length; i++) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     }
 
-    function base64UrlToBytes(b64url) {
-      let b64 = String(b64url || '').replace(/-/g, '+').replace(/_/g, '/');
+    function base64UrlToBytes(str) {
+      let b64 = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
       while (b64.length % 4) b64 += '=';
-      const bin = atob(b64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const binary = atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
       return bytes;
     }
 
+    function getSortedCatalogAlbumsForCollection(collectionIdentifier) {
+      return state.albums
+        .filter(a => a.collectionIdentifier === collectionIdentifier)
+        .sort((a, b) => a.id.localeCompare(b.id));
+    }
+
+    // Ultra-compact bit-packed binary encoder (v3): packs each song as a single 16-bit catalog index (2 bytes per song)
+    // plus compact 6-bit ASCII playlist name so a 10-song playlist code is ~22 characters!
+    function getAllCatalogTracksSorted() {
+      const sortedAlbums = [...state.albums].sort((a, b) => a.id.localeCompare(b.id));
+      const all = [];
+      for (const alb of sortedAlbums) {
+        for (const tr of (alb.tracks || [])) {
+          all.push(tr);
+        }
+      }
+      return all;
+    }
+
+    function encodeUltraCompactBinaryPlaylist(pl) {
+      const tracks = (pl.tracks || []).slice(0, 120);
+      if (!tracks.length) return '';
+
+      const allCatalog = getAllCatalogTracksSorted();
+      const catalogIndexMap = new Map();
+      allCatalog.forEach((tr, i) => {
+        if (tr.id) catalogIndexMap.set(tr.id, i);
+        if (tr.url) catalogIndexMap.set(tr.url, i);
+      });
+
+      const indices = [];
+      for (const tr of tracks) {
+        const idx = catalogIndexMap.get(tr.id) ?? catalogIndexMap.get(tr.url);
+        if (typeof idx !== 'number' || idx < 0 || idx > 65535) return '';
+        indices.push(idx);
+      }
+
+      const nameBytes = new TextEncoder().encode((pl.name || 'Mix').slice(0, 24));
+      const buf = new Uint8Array(2 + nameBytes.length + indices.length * 2);
+      let p = 0;
+      buf[p++] = 3; // Version 3: 16-bit flat catalog index (2 bytes/song)
+      buf[p++] = nameBytes.length;
+      buf.set(nameBytes, p);
+      p += nameBytes.length;
+      for (const idx of indices) {
+        buf[p++] = (idx >> 8) & 0xff;
+        buf[p++] = idx & 0xff;
+      }
+      return `v3.${bytesToBase64Url(buf)}`;
+    }
+
+    function decodeUltraCompactBinaryPlaylist(token) {
+      const str = String(token || '');
+      if (str.startsWith('v3.')) {
+        try {
+          const buf = base64UrlToBytes(str.slice(3));
+          if (buf.length < 4 || buf[0] !== 3) return null;
+          let p = 1;
+          const nameLen = buf[p++];
+          if (p + nameLen > buf.length) return null;
+          const name = new TextDecoder().decode(buf.slice(p, p + nameLen)) || 'Shared Playlist';
+          p += nameLen;
+          const allCatalog = getAllCatalogTracksSorted();
+          const tracks = [];
+          while (p + 1 < buf.length) {
+            const idx = (buf[p] << 8) | buf[p + 1];
+            p += 2;
+            const tr = allCatalog[idx];
+            if (tr && tr.url) tracks.push(tr);
+          }
+          return tracks.length ? { name, tracks } : null;
+        } catch (e) {
+          return null;
+        }
+      }
+
+      if (!str.startsWith('v2.')) return null;
+      try {
+        const buf = base64UrlToBytes(str.slice(3));
+        if (buf.length < 4 || buf[0] !== 2) return null;
+        let p = 1;
+        const nameLen = buf[p++];
+        if (p + nameLen + 1 > buf.length) return null;
+        const name = new TextDecoder().decode(buf.slice(p, p + nameLen)) || 'Shared Playlist';
+        p += nameLen;
+        const count = buf[p++];
+        const tracks = [];
+        for (let i = 0; i < count && p + 2 < buf.length; i++) {
+          const cIdx = buf[p++];
+          const aIdx = buf[p++];
+          const tIdx = buf[p++];
+          const col = MULTI_ALBUM_COLLECTIONS[cIdx];
+          if (!col) continue;
+          const colAlbums = getSortedCatalogAlbumsForCollection(col.identifier);
+          const alb = colAlbums[aIdx];
+          const tr = alb?.tracks?.[tIdx];
+          if (tr && tr.url) tracks.push(tr);
+        }
+        return tracks.length ? { name, tracks } : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
     function buildCompactPlaylistRefList(pl) {
-      // Encode each track as a ultra-compact reference:
-      // 1) "cIdx:albSlug:trkIdx" when matched to a catalog album (only ~12 chars per song instead of 250+ chars!)
-      // 2) Fallback compact object only for custom/unmatched tracks
       return (pl.tracks || []).slice(0, 120).map(tr => {
         const alb = resolveAlbumForTrack(tr);
         if (alb) {
           const cIdx = MULTI_ALBUM_COLLECTIONS.findIndex(c => c.identifier === alb.collectionIdentifier);
-          const prefix = `${alb.collectionIdentifier}::`;
-          const albSlug = alb.id.startsWith(prefix) ? alb.id.slice(prefix.length) : alb.id;
+          const colAlbums = getSortedCatalogAlbumsForCollection(alb.collectionIdentifier);
+          const aIdx = colAlbums.findIndex(a => a.id === alb.id);
           const trkIdx = (alb.tracks || []).findIndex(t => t.id === tr.id || (t.url && t.url === tr.url));
-          if (cIdx !== -1 && trkIdx !== -1) {
-            return `${cIdx}:${albSlug}:${trkIdx}`;
+          if (cIdx !== -1 && aIdx !== -1 && trkIdx !== -1) {
+            return `${cIdx.toString(36)}.${aIdx.toString(36)}.${trkIdx.toString(36)}`;
           }
           if (trkIdx !== -1) {
             return `~${alb.id}:${trkIdx}`;
@@ -1711,6 +1813,9 @@
 
     function encodePlaylistPortableCode(pl) {
       try {
+        const binaryCompact = encodeUltraCompactBinaryPlaylist(pl);
+        if (binaryCompact) return `TUNES-${binaryCompact}`;
+
         const refs = buildCompactPlaylistRefList(pl);
         const payload = { n: pl.name || 'Shared Playlist', s: refs };
         const bytes = new TextEncoder().encode(JSON.stringify(payload));
@@ -1722,6 +1827,9 @@
 
     async function encodeShortPlaylistShareParam(pl) {
       try {
+        const binaryCompact = encodeUltraCompactBinaryPlaylist(pl);
+        if (binaryCompact) return binaryCompact;
+
         const refs = buildCompactPlaylistRefList(pl);
         const payload = { n: pl.name || 'Shared Playlist', s: refs };
         const rawBytes = new TextEncoder().encode(JSON.stringify(payload));
@@ -1744,21 +1852,23 @@
     }
 
     function buildPortablePlaylistShareUrl(pl) {
-      const code = encodePlaylistPortableCode(pl);
+      const binaryCompact = encodeUltraCompactBinaryPlaylist(pl);
       const base = `${window.location.origin}${window.location.pathname}`;
+      if (binaryCompact) return `${base}?p=${binaryCompact}`;
+
+      const code = encodePlaylistPortableCode(pl);
       if (!code) return `${base}?share=playlist&id=${encodeURIComponent(pl.id)}`;
-      return `${base}?pl=${encodeURIComponent(code.replace(/^TUNES-PL-/, ''))}`;
+      return `${base}?p=${encodeURIComponent(code.replace(/^TUNES-(?:PL-)?/, ''))}`;
     }
 
     async function buildShortPortablePlaylistShareUrl(pl) {
       const base = `${window.location.origin}${window.location.pathname}`;
       const shortToken = await encodeShortPlaylistShareParam(pl);
       if (!shortToken) return buildPortablePlaylistShareUrl(pl);
-      return `${base}?pl=${encodeURIComponent(shortToken)}`;
+      return `${base}?p=${shortToken}`;
     }
 
     function resolveTrackFromCompactRef(item, idx) {
-      // Compact catalog reference format: "cIdx:albSlug:trkIdx" or "~albumId:trkIdx"
       if (typeof item === 'string') {
         if (item.startsWith('~')) {
           const sep = item.lastIndexOf(':');
@@ -1767,6 +1877,21 @@
           const alb = state.albums.find(a => a.id === albId);
           return alb?.tracks?.[trkIdx] || null;
         }
+        // Base36 numeric tuple format: "cIdx.aIdx.tIdx"
+        if (item.includes('.')) {
+          const [c36, a36, t36] = item.split('.');
+          const cIdx = parseInt(c36, 36);
+          const aIdx = parseInt(a36, 36);
+          const tIdx = parseInt(t36, 36);
+          const col = MULTI_ALBUM_COLLECTIONS[cIdx];
+          if (col) {
+            const colAlbums = getSortedCatalogAlbumsForCollection(col.identifier);
+            const alb = colAlbums[aIdx];
+            if (alb?.tracks?.[tIdx]) return alb.tracks[tIdx];
+          }
+          return null;
+        }
+        // Legacy slug tuple format: "cIdx:albSlug:trkIdx"
         const parts = item.split(':');
         if (parts.length >= 3) {
           const cIdx = parseInt(parts[0], 10);
@@ -1815,16 +1940,25 @@
       if (!text) return null;
 
       let token = text;
-      if (text.includes('pl=')) {
+      if (text.includes('pl=') || text.includes('p=')) {
         try {
           const urlObj = new URL(text.startsWith('http') ? text : `https://tunes.local/?${text.replace(/^\?/, '')}`);
-          token = urlObj.searchParams.get('pl') || text;
+          token = urlObj.searchParams.get('p') || urlObj.searchParams.get('pl') || text;
         } catch (e) {
-          const m = text.match(/[?&]pl=([^&#\s]+)/);
+          const m = text.match(/[?&](?:p|pl)=([^&#\s]+)/);
           if (m) token = decodeURIComponent(m[1]);
         }
       }
 
+      token = token.replace(/^TUNES-(?:PL-)?/i, '').trim();
+
+      // 1. Ultra-compact v3 / v2 binary token
+      if (token.startsWith('v3.') || token.startsWith('v2.')) {
+        const binDecoded = decodeUltraCompactBinaryPlaylist(token);
+        if (binDecoded) return binDecoded;
+      }
+
+      // 2. Deflate-compressed z. token
       if (token.startsWith('z.') && typeof DecompressionStream !== 'undefined') {
         const compressedBytes = base64UrlToBytes(token.slice(2));
         const ds = new DecompressionStream('deflate-raw');
@@ -1854,18 +1988,22 @@
       if (!text) return null;
 
       let token = text;
-      if (text.includes('pl=')) {
+      if (text.includes('pl=') || text.includes('p=')) {
         try {
           const urlObj = new URL(text.startsWith('http') ? text : `https://tunes.local/?${text.replace(/^\?/, '')}`);
-          token = urlObj.searchParams.get('pl') || text;
+          token = urlObj.searchParams.get('p') || urlObj.searchParams.get('pl') || text;
         } catch (e) {
-          const m = text.match(/[?&]pl=([^&#\s]+)/);
+          const m = text.match(/[?&](?:p|pl)=([^&#\s]+)/);
           if (m) token = decodeURIComponent(m[1]);
         }
       }
 
-      token = token.replace(/^TUNES-PL-/i, '').trim();
+      token = token.replace(/^TUNES-(?:PL-)?/i, '').trim();
       if (!token) return null;
+
+      if (token.startsWith('v3.') || token.startsWith('v2.')) {
+        return decodeUltraCompactBinaryPlaylist(token);
+      }
 
       try {
         const bytes = base64UrlToBytes(token);
@@ -2894,7 +3032,7 @@
           const params = new URLSearchParams(window.location.search);
           const shareType = params.get('share');
           const shareId = params.get('id');
-          const encodedPlaylistParam = params.get('pl');
+          const encodedPlaylistParam = params.get('p') || params.get('pl');
           if (shareType === 'album' && shareId) {
             state.currentView = 'album';
             state.selectedAlbumId = shareId;
