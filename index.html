@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -219,7 +220,7 @@
         </button>
 
         <button id="nav-all-albums" onclick="openLibraryView()" class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition text-neutral-300 hover:bg-white/[0.06]">
-          <svg class="w-4 h-4 text-[#FA243C]" fill="currentColor" viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></svg>
+          <svg class="w-4 h-4 text-[#FA243C]" fill="currentColor" viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c-1.1 0-2-.9-2-2z"/></svg>
           <span>Albums</span>
         </button>
 
@@ -1170,6 +1171,9 @@
     const preloadAudio = document.getElementById('bg-audio-preload') || new Audio();
     let activeDeck = audio;
     let standbyDeck = preloadAudio;
+    let preloadedTrackKey = '';
+    let isAdvancingTrack = false;
+    let backgroundWebAudioCtx = null;
     activeDeck.preload = 'auto';
     activeDeck.volume = 1.0;
 
@@ -1177,12 +1181,139 @@
       return state.queue[state.currentIndex] || null;
     }
 
+    function getPeekNextIndex() {
+      if (!state.queue.length) return -1;
+      if (state.repeatMode === 'one') return state.currentIndex;
+      if (state.currentIndex + 1 < state.queue.length) return state.currentIndex + 1;
+      if (state.repeatMode === 'all' || state.isRadioMode) return 0;
+      return -1;
+    }
+
+    // Pre-buffer the next song on the standby <audio> element while the current song is playing
+    // so mobile OS background suspension never blocks loading or starting the next track.
+    function preloadUpcomingTrackOnStandbyDeck() {
+      const nextIdx = getPeekNextIndex();
+      if (nextIdx < 0 || nextIdx >= state.queue.length) return;
+      const nextTr = state.queue[nextIdx];
+      if (!nextTr || !nextTr.url) return;
+      const key = `${nextIdx}::${nextTr.id || nextTr.url}`;
+      if (preloadedTrackKey === key && standbyDeck.src) return;
+
+      preloadedTrackKey = key;
+      try {
+        standbyDeck.pause();
+        standbyDeck.currentTime = 0;
+        standbyDeck.src = nextTr.url;
+        standbyDeck.volume = state.isMuted ? 0 : state.volume;
+        standbyDeck.muted = state.isMuted;
+        standbyDeck.load();
+      } catch (e) {}
+    }
+
+    // Keep an active audio-session anchor during brief track transitions on iOS/Android lock screens
+    function primeBackgroundAudioSessionAnchor() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        if (!backgroundWebAudioCtx) {
+          backgroundWebAudioCtx = new AudioCtx();
+        }
+        if (backgroundWebAudioCtx.state === 'suspended') {
+          backgroundWebAudioCtx.resume().catch(() => {});
+        }
+      } catch (e) {}
+    }
+
+    // Swap activeDeck and standbyDeck synchronously inside the ended/timeupdate callback
+    // so the browser preserves the active hardware audio session when locked or connected to a car.
     function advanceToNextDeckSynchronously() {
+      if (isAdvancingTrack) return;
+      if (!state.queue.length) return;
+
       if (state.repeatMode === 'one') {
         activeDeck.currentTime = 0;
         activeDeck.play().catch(() => {});
-      } else {
-        nextTrack();
+        return;
+      }
+
+      isAdvancingTrack = true;
+      try {
+        let nextIdx = -1;
+        if (state.isShuffle && state.queue.length > 1) {
+          nextIdx = Math.floor(Math.random() * state.queue.length);
+          if (nextIdx === state.currentIndex) nextIdx = (state.currentIndex + 1) % state.queue.length;
+        } else if (state.currentIndex + 1 < state.queue.length) {
+          nextIdx = state.currentIndex + 1;
+        } else if (state.repeatMode === 'all' || state.isRadioMode) {
+          nextIdx = 0;
+        }
+
+        if (nextIdx < 0 || !state.queue[nextIdx]) {
+          state.isPlaying = false;
+          intendedPlaying = false;
+          updatePlayPauseUI();
+          syncMediaSessionPlaybackState();
+          return;
+        }
+
+        state.currentIndex = nextIdx;
+        const nextTr = state.queue[nextIdx];
+        userPausedManually = false;
+        intendedPlaying = true;
+        primeBackgroundAudioSessionAnchor();
+
+        // Swap the preloaded standby deck into activeDeck for instant zero-gap hardware handoff
+        const previousDeck = activeDeck;
+        activeDeck = standbyDeck;
+        standbyDeck = previousDeck;
+
+        try { standbyDeck.pause(); } catch (e) {}
+        preloadedTrackKey = '';
+
+        activeDeck.dataset.triedFallback = 'false';
+        activeDeck.dataset.fallbackUrl = nextTr.altUrl || '';
+        activeDeck.volume = state.isMuted ? 0 : state.volume;
+        activeDeck.muted = state.isMuted;
+
+        if (!activeDeck.src || (!activeDeck.src.includes(encodeURI(nextTr.url).split('?')[0]) && activeDeck.src !== nextTr.url)) {
+          activeDeck.src = nextTr.url;
+        }
+
+        updatePlayerBarMetadata(nextTr);
+        updateMediaSessionMetadata(nextTr);
+        saveLastPlayedState(nextTr);
+        recordTrackPlay(nextTr);
+
+        const playPromise = activeDeck.play();
+        state.isPlaying = true;
+        updatePlayPauseUI();
+        syncMediaSessionPlaybackState();
+
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise.then(() => {
+            state.isPlaying = true;
+            updatePlayPauseUI();
+            syncMediaSessionPlaybackState();
+            preloadUpcomingTrackOnStandbyDeck();
+            broadcastListenTogetherPlayback('track-change');
+          }).catch(() => {
+            // Retry once on primary audio element if standby deck was restricted
+            activeDeck.src = nextTr.url;
+            activeDeck.play().then(() => {
+              state.isPlaying = true;
+              updatePlayPauseUI();
+              syncMediaSessionPlaybackState();
+              preloadUpcomingTrackOnStandbyDeck();
+            }).catch(() => {});
+          });
+        }
+
+        if (document.visibilityState === 'visible') {
+          renderCurrentView();
+          if (state.queueOpen) renderQueueDrawer();
+        }
+      } finally {
+        setTimeout(() => { isAdvancingTrack = false; }, 120);
       }
     }
 
@@ -1468,13 +1599,17 @@
         }
       });
 
-      // 1-second background watchdog for screen-locked end-of-track & unexpected stall recovery
+      // Background watchdog for screen-locked end-of-track & unexpected stall recovery
       setInterval(() => {
         if (!intendedPlaying || userPausedManually || !activeDeck.src) return;
         const dur = isFinite(activeDeck.duration) ? activeDeck.duration : 0;
         const cur = activeDeck.currentTime || 0;
 
-        if (dur > 0 && (activeDeck.ended || cur >= dur - 0.15)) {
+        if (dur > 0 && cur >= Math.max(0, dur - 12)) {
+          preloadUpcomingTrackOnStandbyDeck();
+        }
+
+        if (dur > 0 && (activeDeck.ended || cur >= dur - 0.2)) {
           advanceToNextDeckSynchronously();
           return;
         }
@@ -1482,7 +1617,7 @@
         if (activeDeck.paused && !activeDeck.ended && activeDeck.readyState >= 2) {
           activeDeck.play().catch(() => {});
         }
-      }, 1000);
+      }, 650);
     }
 
     function toggleQueueDrawer(force) {
@@ -1746,7 +1881,6 @@
     }
 
     // Ultra-compact bit-packed binary encoder (v3): packs each song as a single 16-bit catalog index (2 bytes per song)
-    // plus compact 6-bit ASCII playlist name so a 10-song playlist code is ~22 characters!
     function getAllCatalogTracksSorted() {
       const sortedAlbums = [...state.albums].sort((a, b) => a.id.localeCompare(b.id));
       const all = [];
@@ -1933,7 +2067,6 @@
           const alb = state.albums.find(a => a.id === albId);
           return alb?.tracks?.[trkIdx] || null;
         }
-        // Base36 numeric tuple format: "cIdx.aIdx.tIdx"
         if (item.includes('.')) {
           const [c36, a36, t36] = item.split('.');
           const cIdx = parseInt(c36, 36);
@@ -1947,7 +2080,6 @@
           }
           return null;
         }
-        // Legacy slug tuple format: "cIdx:albSlug:trkIdx"
         const parts = item.split(':');
         if (parts.length >= 3) {
           const cIdx = parseInt(parts[0], 10);
@@ -1963,7 +2095,6 @@
         return null;
       }
 
-      // Legacy or fallback object format
       const existingAlbumTrack = item.i
         ? state.albums.flatMap(a => a.tracks || []).find(t => t.id === item.i)
         : null;
@@ -2008,13 +2139,11 @@
 
       token = token.replace(/^TUNES-(?:PL-)?/i, '').trim();
 
-      // 1. Ultra-compact v3 / v2 binary token
       if (token.startsWith('v3.') || token.startsWith('v2.')) {
         const binDecoded = decodeUltraCompactBinaryPlaylist(token);
         if (binDecoded) return binDecoded;
       }
 
-      // 2. Deflate-compressed z. token
       if (token.startsWith('z.') && typeof DecompressionStream !== 'undefined') {
         const compressedBytes = base64UrlToBytes(token.slice(2));
         const ds = new DecompressionStream('deflate-raw');
@@ -2156,7 +2285,6 @@
       showToast('Press Ctrl+V / Paste inside the box');
     }
 
-    // Match an external song entry (title + optional album / artist) against tune-S catalog
     function matchExternalSongInCatalog(candidateTitle, candidateAlbum = '', candidateArtist = '') {
       const allTracks = state.albums.flatMap(a => a.tracks || []);
       if (!allTracks.length) return null;
@@ -2218,7 +2346,6 @@
         if (/^https?:\/\//i.test(line)) continue;
         if (/^(track\s*name|song\s*name|title)\s*,/i.test(line)) continue;
 
-        // CSV line support (e.g., Exportify / Soundiiz / TuneMyMusic CSV: Track Name, Artist Name, Album Name)
         if (line.includes(',') && (line.match(/,/g) || []).length >= 2) {
           const cols = line.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map(c => c.replace(/^"|"$/g, '').trim());
           if (cols[0]) {
@@ -2227,7 +2354,6 @@
           }
         }
 
-        // Numbered prefix removal ("1. Song - Album" or "01) Song — Artist")
         const stripped = line.replace(/^\d+[\.\)\-\s]+/, '').trim();
         const parts = stripped.split(/\s+(?:-|–|—|\|)\s+/);
         if (parts.length >= 3) {
@@ -2256,7 +2382,6 @@
       const extractedEntries = parseExternalTracklistText(text);
 
       if (targetUrl && sourceLabel !== 'External Tracklist') {
-        // Attempt lightweight public metadata fetch (oEmbed / public page) when CORS permits
         try {
           if (sourceLabel === 'Spotify' || sourceLabel === 'YouTube Music') {
             const oembedEndpoint = sourceLabel === 'Spotify'
@@ -2270,7 +2395,6 @@
           }
         } catch (e) {}
 
-        // Also extract readable slug from Apple Music / Spotify / YouTube URLs if present
         if (!detectedPlaylistName) {
           const appleSlug = targetUrl.match(/music\.apple\.com\/[^/]+\/playlist\/([^/]+)/i);
           if (appleSlug && appleSlug[1]) {
@@ -2278,7 +2402,6 @@
           }
         }
 
-        // Try fetching public playlist page HTML if browser/proxy allows it to extract track/album titles
         try {
           const pageRes = await fetch(targetUrl);
           if (pageRes.ok) {
@@ -2299,7 +2422,6 @@
         } catch (e) {}
       }
 
-      // If user pasted a URL that has no inline song list and CORS blocked scraping, match playlist title against album names as a smart fallback
       if (!extractedEntries.length && detectedPlaylistName) {
         const albumMatchTracks = state.albums
           .filter(a => matchesSearchQuery(a.title, normalizeSearchText(detectedPlaylistName).split(' ').filter(Boolean)))
@@ -2356,7 +2478,6 @@
         return null;
       }
 
-      // 1. First try native tune-S portable link / code / JSON
       try {
         const decoded = await decodePortablePlaylistPayloadAsync(raw);
         if (decoded && decoded.tracks.length) {
@@ -2375,7 +2496,6 @@
         }
       } catch (e) {}
 
-      // 2. Otherwise parse & match from Spotify, Apple Music, YouTube Music, CSV, or pasted tracklist
       if (statusEl) {
         statusEl.textContent = 'Matching songs & albums against tune-S catalog...';
         statusEl.classList.remove('hidden');
@@ -2487,7 +2607,6 @@
       if (payload.type === 'PLAYLIST' && payload.shareCode) {
         codeBox?.classList.remove('hidden');
         if (codeInp) codeInp.value = payload.shareCode;
-        // Also upgrade to compressed shorter URL asynchronously when supported
         const plObj = state.playlists.find(p => p.id === payload.playlistId);
         if (plObj) {
           buildShortPortablePlaylistShareUrl(plObj).then(shortUrl => {
@@ -2537,7 +2656,6 @@
           }
         } catch (e) {}
 
-        // Fallback QR renderer via QR Server API if CDN script is blocked
         const fallbackImg = new Image();
         fallbackImg.crossOrigin = 'anonymous';
         fallbackImg.onload = () => resolve(fallbackImg);
@@ -2590,7 +2708,6 @@
         img.src = currentSharePayload.cover;
       });
 
-      // Left column: Title, Subtitle, Metadata
       ctx.fillStyle = '#FFFFFF';
       ctx.font = '900 48px Inter, sans-serif';
       ctx.fillText(currentSharePayload.title.slice(0, 22), 96, 1065);
@@ -2607,7 +2724,6 @@
       ctx.font = '600 20px Inter, sans-serif';
       ctx.fillText('Scan QR to open on tune-S', 96, 1235);
 
-      // Right column: Crisp White QR Card with Share Link
       const qrSize = 210;
       const qrBoxSize = 242;
       const qrBoxX = W - 96 - qrBoxSize;
@@ -2632,9 +2748,9 @@
         a.href = dataUrl;
         a.download = `tuneS-${currentSharePayload.title.replace(/[^a-z0-9]+/gi, '-')}.png`;
         a.click();
-        showToast('Downloaded Share Card PNG with QR Code!', 'info');
+        showToast('Downloaded Share Card PNG with QR Code!');
       } catch (e) {
-        showToast('Share card ready!', 'info');
+        showToast('Share card ready!');
       }
     }
 
@@ -2738,7 +2854,7 @@
 
     function joinListenTogetherRoomFromInput() {
       const raw = (document.getElementById('lt-join-code-input')?.value || '').trim().toUpperCase();
-      if (!raw) return showToast('Enter a Room Code to join.', 'error');
+      if (!raw) return showToast('Enter a Room Code to join.');
       const formatted = raw.startsWith('TUNES-') ? raw : `TUNES-${raw.replace(/[^A-Z0-9]/g, '')}`;
       getUserListenTogetherName();
       startListenTogetherSession(formatted, false);
@@ -2918,7 +3034,7 @@
     function requestManualResync() {
       sendListenTogetherPacket({ type: 'request-sync' });
       broadcastListenTogetherPlayback('manual-sync');
-      showToast('Playback synced!', 'info');
+      showToast('Playback synced!');
     }
 
     function sendListenTogetherMessage() {
@@ -3047,7 +3163,7 @@
       listenTogetherState.roomCode = null;
       listenTogetherState.partnerConnected = false;
       updateListenTogetherChromeUI();
-      showToast('Left Listen Together session', 'info');
+      showToast('Left Listen Together session');
     }
 
     // ==========================================
@@ -3074,7 +3190,7 @@
       const ar = ARTISTS_DIRECTORY.find(a => a.name.toLowerCase() === artist.toLowerCase()) || ARTISTS_DIRECTORY[0];
       fetchMultiAlbumCollection(identifier, ar.name, ar.genre, ar.id);
       closeAddAlbumModal();
-      showToast(`Syncing ${identifier}...`, 'info');
+      showToast(`Syncing ${identifier}...`);
     }
 
     // ==========================================
@@ -3096,11 +3212,9 @@
           e.preventDefault();
           togglePlayPause();
         } else if (e.code === 'ArrowRight') {
-          if (state.currentView === 'artist' && state.artistAlbumsViewMode === 'coverflow') stepArtistCoverFlow(1);
-          else nextTrack();
+          nextTrack();
         } else if (e.code === 'ArrowLeft') {
-          if (state.currentView === 'artist' && state.artistAlbumsViewMode === 'coverflow') stepArtistCoverFlow(-1);
-          else prevTrack();
+          prevTrack();
         }
       });
     }
@@ -3121,7 +3235,7 @@
       ta.style.opacity = '0';
       document.body.appendChild(ta);
       ta.select();
-      try { document.execCommand('copy'); showToast(successMsg, 'info'); } catch (e) {}
+      try { document.execCommand('copy'); showToast(successMsg); } catch (e) {}
       ta.remove();
     }
 
@@ -3186,7 +3300,6 @@
         renderCurrentView();
         evaluateDeviceAccessGate();
 
-        // Hydrate playlists from IndexedDB if mobile localStorage hit quota
         hydratePlaylistsFromIndexedDB();
 
         MULTI_ALBUM_COLLECTIONS.forEach(col => {
@@ -3246,7 +3359,6 @@
     }
 
     function saveAlbumsToStorage() {
-      // Strip inline SVG data URIs before writing catalog to localStorage to preserve storage quota
       const compactAlbums = state.albums.map(alb => ({
         ...alb,
         cover: (alb.cover && alb.cover.startsWith('data:image/')) ? '' : alb.cover,
@@ -3257,7 +3369,6 @@
       }));
       const ok = safeStorageSet(STORAGE_KEY, JSON.stringify(compactAlbums));
       if (!ok) {
-        // Reclaim space for user playlists if catalog cache fills localStorage
         try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
       }
     }
@@ -3642,9 +3753,7 @@
     function savePlaylistsToStorage() {
       const compact = serializePlaylistsCompact(state.playlists);
       const serialized = JSON.stringify(compact);
-      // Write to IndexedDB first (multi-GB quota on mobile Chrome)
       idbPut(PLAYLISTS_STORAGE_KEY, compact);
-      // Write compact payload to localStorage; if quota is tight, evict catalog cache so playlists always win
       if (!safeStorageSet(PLAYLISTS_STORAGE_KEY, serialized)) {
         try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
         safeStorageSet(PLAYLISTS_STORAGE_KEY, serialized);
@@ -3754,7 +3863,6 @@
           const albumTitle = formatDisplayAlbumTitle(folderName === 'Albums' && data.metadata?.title ? data.metadata.title : folderName);
           const albumId = `${identifier}::${folderName.toLowerCase().replace(/[^a-z0-9]/g, '-')}`;
 
-          // Remove or skip any album folder containing .m4a files or lacking lossless .flac/.wav files
           if (group.hasM4a || !group.files.length) {
             const existingIdx = state.albums.findIndex(a => a.id === albumId);
             if (existingIdx !== -1) {
@@ -4402,13 +4510,13 @@
               <button onclick="switchView('artist', '${alb.artistId}')" class="text-base font-bold text-[#FA243C] hover:underline">${escapeHtml(alb.artist)}</button>
               <div class="text-xs text-neutral-400">${escapeHtml(alb.year || '2026')} • ${alb.tracks.length} Songs</div>
               <div class="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 pt-3">
-            <button onclick="toggleAlbumPlayback('${alb.id}')"
-              class="px-6 py-2.5 rounded-full bg-[#FA243C] hover:bg-[#E01E34] text-white text-xs font-extrabold shadow-lg">
-              ${isAlbumPlaying ? '❚❚ Pause' : '▶ Play'}
-            </button>
-            <button onclick="playAlbumShuffled('${alb.id}')" class="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Shuffle</button>
-            <button onclick="shareAlbum('${alb.id}', event)" class="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Share</button>
-          </div>
+                <button onclick="toggleAlbumPlayback('${alb.id}')"
+                  class="px-6 py-2.5 rounded-full bg-[#FA243C] hover:bg-[#E01E34] text-white text-xs font-extrabold shadow-lg">
+                  ${isAlbumPlaying ? '❚❚ Pause' : '▶ Play'}
+                </button>
+                <button onclick="playAlbumShuffled('${alb.id}')" class="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Shuffle</button>
+                <button onclick="shareAlbum('${alb.id}', event)" class="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-bold">Share</button>
+              </div>
             </div>
           </div>
           <div class="luxury-card rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
@@ -4627,7 +4735,6 @@
 
       container.innerHTML = `
         <div class="max-w-4xl mx-auto space-y-6">
-          <!-- Top-Centered Playlist Hero (Matching Album Header Layout) -->
           <div class="flex flex-col items-center text-center space-y-3 pt-1">
             ${renderPlaylistCoverArt(pl, 'w-48 h-48 sm:w-56 sm:h-56 rounded-3xl mx-auto shrink-0')}
 
@@ -4650,7 +4757,6 @@
               </div>
             </div>
 
-            <!-- Action Buttons Centered Beneath Cover Art -->
             <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
               ${isEditing ? `
                 <button onclick="savePlaylistChanges('${pl.id}')"
@@ -4715,7 +4821,6 @@
           </div>
 
           ${isEditing ? `
-            <!-- Add Songs Drawer Inside Edit Mode -->
             <div class="luxury-card rounded-2xl p-4 sm:p-5 space-y-3 border border-[#FA243C]/30">
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
@@ -4798,23 +4903,31 @@
 
       userPausedManually = false;
       intendedPlaying = true;
+      primeBackgroundAudioSessionAnchor();
+      preloadedTrackKey = '';
+      try { standbyDeck.pause(); } catch (e) {}
+
       activeDeck.dataset.triedFallback = 'false';
       activeDeck.dataset.fallbackUrl = tr.altUrl || '';
       activeDeck.src = tr.url;
       activeDeck.volume = state.isMuted ? 0 : state.volume;
+      activeDeck.muted = state.isMuted;
 
       updatePlayerBarMetadata(tr);
       updateMediaSessionMetadata(tr);
       saveLastPlayedState(tr);
       recordTrackPlay(tr);
-      renderCurrentView();
-      if (state.queueOpen) renderQueueDrawer();
+      if (document.visibilityState === 'visible') {
+        renderCurrentView();
+        if (state.queueOpen) renderQueueDrawer();
+      }
 
       activeDeck.play().then(() => {
         state.isPlaying = true;
         updatePlayPauseUI();
         syncMediaSessionPlaybackState();
         requestWakeLockIfSupported();
+        preloadUpcomingTrackOnStandbyDeck();
         broadcastListenTogetherPlayback('track-change');
       }).catch(() => {
         state.isPlaying = false;
@@ -5085,10 +5198,12 @@
       if (activeDeck.paused) {
         userPausedManually = false;
         intendedPlaying = true;
+        primeBackgroundAudioSessionAnchor();
         activeDeck.play().then(() => {
           state.isPlaying = true;
           updatePlayPauseUI();
           syncMediaSessionPlaybackState();
+          preloadUpcomingTrackOnStandbyDeck();
           renderCurrentView();
           broadcastListenTogetherPlayback('play');
         }).catch(() => {});
@@ -5106,18 +5221,22 @@
 
     function nextTrack() {
       if (!state.queue.length) return;
-      if (state.isShuffle && state.queue.length > 1) {
-        let nextIdx = Math.floor(Math.random() * state.queue.length);
-        if (nextIdx === state.currentIndex) nextIdx = (state.currentIndex + 1) % state.queue.length;
-        state.currentIndex = nextIdx;
-      } else if (state.currentIndex + 1 < state.queue.length) {
-        state.currentIndex += 1;
-      } else if (state.repeatMode === 'all' || state.isRadioMode) {
-        state.currentIndex = 0;
-      } else {
+      if (state.isShuffle || !preloadedTrackKey) {
+        if (state.isShuffle && state.queue.length > 1) {
+          let nextIdx = Math.floor(Math.random() * state.queue.length);
+          if (nextIdx === state.currentIndex) nextIdx = (state.currentIndex + 1) % state.queue.length;
+          state.currentIndex = nextIdx;
+        } else if (state.currentIndex + 1 < state.queue.length) {
+          state.currentIndex += 1;
+        } else if (state.repeatMode === 'all' || state.isRadioMode) {
+          state.currentIndex = 0;
+        } else {
+          return;
+        }
+        loadAndPlayCurrentTrack();
         return;
       }
-      loadAndPlayCurrentTrack();
+      advanceToNextDeckSynchronously();
     }
 
     function prevTrack() {
@@ -5234,6 +5353,11 @@
         deck.addEventListener('loadedmetadata', () => {
           if (deck !== activeDeck) return;
           syncMediaSessionPositionState();
+          preloadUpcomingTrackOnStandbyDeck();
+        });
+        deck.addEventListener('canplaythrough', () => {
+          if (deck !== activeDeck) return;
+          preloadUpcomingTrackOnStandbyDeck();
         });
         deck.addEventListener('play', () => {
           if (deck !== activeDeck) return;
@@ -5243,14 +5367,33 @@
         });
         deck.addEventListener('pause', () => {
           if (deck !== activeDeck) return;
+          if (intendedPlaying && !userPausedManually) {
+            const dur = isFinite(deck.duration) ? deck.duration : 0;
+            const cur = deck.currentTime || 0;
+            if (dur > 0 && (deck.ended || cur >= dur - 0.35)) {
+              advanceToNextDeckSynchronously();
+              return;
+            }
+          }
           state.isPlaying = false;
           updatePlayPauseUI();
           syncMediaSessionPlaybackState();
         });
         deck.addEventListener('timeupdate', () => {
-          if (deck !== activeDeck || state.isSeeking) return;
+          if (deck !== activeDeck) return;
           const cur = deck.currentTime || 0;
           const dur = isFinite(deck.duration) ? deck.duration : 0;
+
+          if (dur > 0 && cur >= Math.max(0, dur - 15)) {
+            preloadUpcomingTrackOnStandbyDeck();
+          }
+
+          if (intendedPlaying && !userPausedManually && dur > 2 && cur >= dur - 0.18) {
+            advanceToNextDeckSynchronously();
+            return;
+          }
+
+          if (state.isSeeking) return;
           const pct = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0;
 
           const c1 = document.getElementById('time-current');
@@ -5277,6 +5420,8 @@
             deck.dataset.triedFallback = 'true';
             deck.src = deck.dataset.fallbackUrl;
             deck.play().catch(() => {});
+          } else if (intendedPlaying && !userPausedManually) {
+            advanceToNextDeckSynchronously();
           }
         });
       });
