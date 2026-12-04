@@ -92,8 +92,8 @@
   <audio id="bg-audio-preload" preload="auto" playsinline webkit-playsinline></audio>
 
   <!-- Single-Device Browser Authorization Gate -->
-  <div id="device-access-gate" class="fixed inset-0 z-[200] flex items-center justify-center bg-[#09090D] p-4 overflow-y-auto">
-    <div class="max-w-md w-full rounded-3xl bg-[#16161E] border border-white/15 p-6 sm:p-8 space-y-5 shadow-[0_25px_70px_rgba(0,0,0,0.9)] text-center my-auto">
+  <div id="device-access-gate" class="fixed inset-0 z-[210] pointer-events-auto flex items-center justify-center bg-[#09090D] p-4 overflow-y-auto">
+    <form id="device-unlock-form" onsubmit="event.preventDefault(); submitDeviceUnlockKey();" class="max-w-md w-full rounded-3xl bg-[#16161E] border border-white/15 p-6 sm:p-8 space-y-5 shadow-[0_25px_70px_rgba(0,0,0,0.9)] text-center my-auto relative z-10">
       <div class="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-[#FA243C] to-[#FF526B] flex items-center justify-center shadow-lg shadow-[#FA243C]/30">
         <svg class="w-7 h-7 text-white" fill="currentColor" viewBox="0 0 24 24">
           <path fill-rule="evenodd" d="M12 1.5a5.25 5.25 0 00-5.25 5.25v3a3 3 0 00-3 3v6.75a3 3 0 003 3h10.5a3 3 0 003-3v-6.75a3 3 0 00-3-3v-3c0-2.9-2.35-5.25-5.25-5.25zm3.75 8.25v-3a3.75 3.75 0 10-7.5 0v3h7.5z" clip-rule="evenodd"/>
@@ -123,16 +123,15 @@
 
       <div class="text-left space-y-2">
         <label for="gate-unlock-key-input" class="block text-xs font-bold text-white">Single-Device Unlock Key</label>
-        <input id="gate-unlock-key-input" type="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"
+        <input id="gate-unlock-key-input" type="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go"
           placeholder="E.G. UNLOCK-XXXX-XXXX-XXXX"
-          oninput="document.getElementById('gate-unlock-error')?.classList.add('hidden')"
-          onkeydown="if(event.key==='Enter'){ event.preventDefault(); submitDeviceUnlockKey(); }"
+          oninput="handleGateUnlockKeyInput(this.value)"
           class="w-full bg-[#0D0D12] border border-white/15 focus:border-[#FA243C] rounded-2xl px-4 py-3 text-xs sm:text-sm font-mono text-white placeholder-neutral-500 uppercase outline-none transition" />
         <p id="gate-unlock-error" class="hidden text-xs font-medium text-[#FA243C]"></p>
       </div>
 
-      <button type="button" onclick="submitDeviceUnlockKey()"
-        class="w-full py-3.5 rounded-2xl bg-[#FA243C] hover:bg-[#E01E34] active:scale-[0.99] text-white text-sm font-extrabold shadow-lg shadow-[#FA243C]/25 transition">
+      <button type="submit" id="gate-unlock-submit-btn" onclick="submitDeviceUnlockKey()"
+        class="w-full py-3.5 rounded-2xl bg-[#FA243C] hover:bg-[#E01E34] active:scale-[0.99] text-white text-sm font-extrabold shadow-lg shadow-[#FA243C]/25 transition cursor-pointer">
         Unlock Browser
       </button>
 
@@ -145,7 +144,7 @@
           tuneS by <span class="text-neutral-400 font-semibold">senthilkumar</span>
         </div>
       </div>
-    </div>
+    </form>
   </div>
 
   <!-- Mobile Sidebar Backdrop -->
@@ -755,7 +754,7 @@
   </div>
 
   <!-- Admin Login Modal -->
-  <div id="admin-login-modal" class="fixed inset-0 z-[260] pointer-events-auto hidden items-center justify-center bg-black/85 backdrop-blur-md p-4">
+  <div id="admin-login-modal" class="fixed inset-0 z-[260] hidden items-center justify-center bg-black/85 backdrop-blur-md p-4">
     <form onsubmit="event.preventDefault(); submitAdminLogin();" class="bg-[#1B1B22] border border-white/15 rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4">
       <div class="flex items-center justify-between">
         <div>
@@ -4037,6 +4036,16 @@
       showToast('Device Request Code copied');
     }
 
+    function handleGateUnlockKeyInput(val) {
+      const err = document.getElementById('gate-unlock-error');
+      if (err) err.classList.add('hidden');
+      const cleanKey = normalizeUnlockKeyInput(val);
+      const activeCode = state.deviceCode || getOrCreateDeviceCode();
+      if (cleanKey && verifyDeviceUnlockKey(activeCode, cleanKey)) {
+        submitDeviceUnlockKey();
+      }
+    }
+
     function submitDeviceUnlockKey() {
       const inp = document.getElementById('gate-unlock-key-input');
       const err = document.getElementById('gate-unlock-error');
@@ -4049,6 +4058,7 @@
           err.textContent = 'Please paste your Single-Device Unlock Key.';
           err.classList.remove('hidden');
         }
+        showToast('Paste your Unlock Key first');
         return;
       }
 
@@ -4056,6 +4066,7 @@
         safeStorageSet(DEVICE_UNLOCK_STORAGE_KEY, cleanKey);
         state.isDeviceUnlocked = true;
         if (err) err.classList.add('hidden');
+        try { inp?.blur(); } catch (e) {}
         syncDeviceAuthorizationGate();
         renderCurrentView();
         showToast('Browser unlocked');
@@ -4063,12 +4074,14 @@
         const parts = cleanKey.split('-');
         const expTs = (parts.length === 4 && /^[0-9A-F]+$/.test(parts[3])) ? parseInt(parts[3], 16) : 0;
         const isExpired = expTs > 0 && Date.now() > expTs;
+        const msg = isExpired
+          ? 'This Unlock Key has expired. Please request a new key from the Admin.'
+          : `Invalid Unlock Key for ${activeCode}. Check for extra spaces or request a fresh key from Admin.`;
         if (err) {
-          err.textContent = isExpired
-            ? 'This Unlock Key has expired. Please request a new key from the Admin.'
-            : `Invalid Unlock Key for ${activeCode}. Check for extra spaces or request a fresh key from Admin.`;
+          err.textContent = msg;
           err.classList.remove('hidden');
         }
+        showToast('Invalid Unlock Key');
       }
     }
 
