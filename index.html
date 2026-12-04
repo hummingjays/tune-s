@@ -630,10 +630,11 @@
             <input id="lt-join-code-input" type="text" placeholder="Enter Room Code (e.g. TUNES-4829)"
               onkeydown="if(event.key==='Enter') joinListenTogetherRoomFromInput()"
               class="flex-1 bg-black/45 border border-white/15 focus:border-[#FA243C] rounded-xl px-3 py-2 text-xs font-mono text-white placeholder-neutral-500 outline-none uppercase transition" />
-            <button onclick="joinListenTogetherRoomFromInput()" class="px-4 py-2 rounded-xl bg-white text-black hover:bg-neutral-200 text-xs font-bold shrink-0 transition">
+            <button id="lt-join-submit-btn" onclick="joinListenTogetherRoomFromInput()" class="px-4 py-2 rounded-xl bg-white text-black hover:bg-neutral-200 text-xs font-bold shrink-0 transition">
               Join
             </button>
           </div>
+          <p id="lt-join-error-msg" class="hidden text-xs font-semibold text-[#FA243C] pt-0.5"></p>
         </div>
       </div>
     </div>
@@ -1048,6 +1049,8 @@
       ltMqttClients: [],
       ltEventSource: null,
       ltAbortController: null,
+      ltPollTimer: null,
+      ltLastNtfyId: '',
       ltBroadcastChannel: null,
       ltClientId: '',
       ltTopic: '',
@@ -1055,6 +1058,7 @@
       ltSeenMsgIds: new Set(),
       ltHeartbeatTimer: null,
       ltJoinRetryTimer: null,
+      ltJoinVerifyTimeout: null,
       ltPartnerConnected: false,
       ltMessages: [],
       ltDisplayName: 'Listener',
@@ -4276,10 +4280,17 @@
       const roomCodeEl = document.getElementById('lt-modal-room-code');
       const roleEl = document.getElementById('lt-modal-role-badge');
       const nameInp = document.getElementById('lt-display-name-input');
+      const errEl = document.getElementById('lt-join-error-msg');
+      const joinBtn = document.getElementById('lt-join-submit-btn');
+      if (errEl) errEl.classList.add('hidden');
+      if (joinBtn) {
+        joinBtn.disabled = false;
+        joinBtn.textContent = 'Join';
+      }
       if (nameInp && state.ltDisplayName && state.ltDisplayName !== 'Listener') {
         nameInp.value = state.ltDisplayName;
       }
-      const active = Boolean(state.ltRoomCode);
+      const active = Boolean(state.ltRoomCode && (state.ltIsHost || state.ltPartnerConnected));
       if (activePanel) activePanel.classList.toggle('hidden', !active);
       if (setupPanel) setupPanel.classList.toggle('hidden', active);
       if (roomCodeEl && state.ltRoomCode) roomCodeEl.textContent = state.ltRoomCode;
@@ -4311,13 +4322,24 @@
       state.ltDisplayName = nameInp || state.ltDisplayName || 'Guest';
       const raw = (document.getElementById('lt-join-code-input')?.value || '').trim();
       const roomMatch = raw.match(/[?&]room=([^&\s]+)/i);
-      const code = (roomMatch ? decodeURIComponent(roomMatch[1]) : raw).toUpperCase();
-      if (!code) {
-        showToast('Enter a Room Code');
+      const code = (roomMatch ? decodeURIComponent(roomMatch[1]) : raw).toUpperCase().replace(/[^A-Z0-9-]/g, '');
+      const errEl = document.getElementById('lt-join-error-msg');
+      const joinBtn = document.getElementById('lt-join-submit-btn');
+
+      if (!code || !/^TUNES-[A-Z0-9]{4}$/.test(code)) {
+        if (errEl) {
+          errEl.textContent = 'Invalid room code format. Enter a valid code (e.g. TUNES-2514) and try again.';
+          errEl.classList.remove('hidden');
+        }
         return;
       }
+
+      if (errEl) errEl.classList.add('hidden');
+      if (joinBtn) {
+        joinBtn.disabled = true;
+        joinBtn.textContent = 'Checking...';
+      }
       startListenTogetherSession(code, false);
-      closeListenTogetherModal();
     }
 
     function updateListenTogetherStatusText(text, isConnected = false) {
@@ -4331,16 +4353,7 @@
       }
     }
 
-    function startListenTogetherSession(roomCode, isHost) {
-      cleanupListenTogetherConnections();
-      const cleanRoom = String(roomCode || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
-      state.ltRoomCode = cleanRoom;
-      state.ltIsHost = Boolean(isHost);
-      state.ltSeenMsgIds = new Set();
-      state.ltPartnerConnected = false;
-      state.ltPendingRemotePlayback = null;
-      state.ltMessages = [{ sender: 'System', text: `Joined room ${cleanRoom}`, system: true }];
-
+    function openListenTogetherChatDock(cleanRoom) {
       const dock = document.getElementById('listen-together-chat-dock');
       const badge = document.getElementById('lt-chat-room-badge');
       const pill = document.getElementById('sidebar-lt-live-pill');
@@ -4350,29 +4363,41 @@
         dock.classList.add('flex');
       }
       if (badge) badge.textContent = cleanRoom;
-      updateListenTogetherStatusText(isHost ? 'Starting watch party...' : 'Joining host room...', false);
       if (pill) pill.classList.remove('hidden');
       if (dot) dot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
       renderListenTogetherMessages();
+    }
+
+    function startListenTogetherSession(roomCode, isHost) {
+      cleanupListenTogetherConnections();
+      const cleanRoom = String(roomCode || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+      state.ltRoomCode = cleanRoom;
+      state.ltIsHost = Boolean(isHost);
+      state.ltSeenMsgIds = new Set();
+      state.ltLastNtfyId = '';
+      state.ltPartnerConnected = false;
+      state.ltPendingRemotePlayback = null;
+      state.ltMessages = [{ sender: 'System', text: `Joined room ${cleanRoom}`, system: true }];
+
+      if (isHost) {
+        openListenTogetherChatDock(cleanRoom);
+        updateListenTogetherStatusText('Room live • Share invite link with friend', false);
+      } else {
+        showToast(`Verifying room ${cleanRoom}...`);
+      }
 
       const clientId = getOrCreateLtClientId();
       const roomSlug = cleanRoom.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const topic = `tunes/watchparty/v4/${roomSlug}`;
+      const topic = `tunes/watchparty/v5/${roomSlug}`;
       const ntfyTopic = `tunes-s2-wp-${roomSlug}-${hashStringHex(cleanRoom).toLowerCase()}`;
       state.ltTopic = topic;
       state.ltNtfyTopic = ntfyTopic;
 
       const announcePresenceAndSync = () => {
         if (!state.ltRoomCode) return;
-        if (!state.ltPartnerConnected) {
-          updateListenTogetherStatusText(
-            isHost ? 'Room live • Share invite link with friend' : 'Connected • Requesting host song...',
-            true
-          );
-        }
         publishListenTogetherPacket({
           type: 'presence',
-          action: 'join',
+          action: isHost ? 'host-beacon' : 'join-probe',
           sender: state.ltDisplayName,
           isHost: state.ltIsHost
         });
@@ -4392,8 +4417,8 @@
         } catch (e) {}
       }
 
-      // Transport 2: HTTPS Chunked JSON Stream via ntfy.sh (works across all mobile carriers & networks)
-      startNtfyJsonStream(ntfyTopic, () => {
+      // Transport 2: HTTPS JSON Polling via ntfy.sh (100% reliable on iOS Safari, Android Chrome & all cellular carriers)
+      startNtfyJsonPolling(ntfyTopic, () => {
         announcePresenceAndSync();
       });
 
@@ -4408,7 +4433,7 @@
             const client = mqtt.connect(brokerUrl, {
               clientId: `${clientId}-m${idx}-${Math.random().toString(36).slice(2, 6)}`,
               clean: true,
-              connectTimeout: 8000,
+              connectTimeout: 6000,
               reconnectPeriod: 2000
             });
             state.ltMqttClients.push(client);
@@ -4451,7 +4476,7 @@
         } catch (e) {}
       }
 
-      // Guest actively requests host state every 2.5s until partner responds
+      // Guest verification: probe every 1.2s, fail cleanly after 7.5s if no active host exists
       if (!isHost) {
         if (state.ltJoinRetryTimer) clearInterval(state.ltJoinRetryTimer);
         state.ltJoinRetryTimer = setInterval(() => {
@@ -4460,70 +4485,89 @@
             state.ltJoinRetryTimer = null;
             return;
           }
-          publishListenTogetherPacket({ type: 'sync-request', sender: state.ltDisplayName });
-        }, 2500);
+          announcePresenceAndSync();
+        }, 1200);
+
+        if (state.ltJoinVerifyTimeout) clearTimeout(state.ltJoinVerifyTimeout);
+        state.ltJoinVerifyTimeout = setTimeout(() => {
+          if (!state.ltPartnerConnected && state.ltRoomCode === cleanRoom && !state.ltIsHost) {
+            cleanupListenTogetherConnections();
+            state.ltRoomCode = null;
+            const joinBtn = document.getElementById('lt-join-submit-btn');
+            const errEl = document.getElementById('lt-join-error-msg');
+            if (joinBtn) {
+              joinBtn.disabled = false;
+              joinBtn.textContent = 'Join';
+            }
+            if (errEl) {
+              errEl.textContent = `No active room found for "${cleanRoom}". Check the room code and try again.`;
+              errEl.classList.remove('hidden');
+            }
+            showToast(`Room ${cleanRoom} not found — try again`);
+          }
+        }, 7500);
       }
 
-      // Host broadcasts precision playback timestamp every 2s
+      // Host broadcasts active beacon + playback state every 2s
       if (state.ltHeartbeatTimer) clearInterval(state.ltHeartbeatTimer);
       state.ltHeartbeatTimer = setInterval(() => {
         if (!state.ltRoomCode) return;
-        if (state.ltIsHost && getCurrentTrack()) {
-          broadcastListenTogetherPlayback(state.isPlaying ? 'heartbeat-play' : 'heartbeat-pause', true);
+        if (state.ltIsHost) {
+          if (getCurrentTrack()) {
+            broadcastListenTogetherPlayback(state.isPlaying ? 'heartbeat-play' : 'heartbeat-pause', true);
+          } else {
+            publishListenTogetherPacket({
+              type: 'presence',
+              action: 'host-beacon',
+              sender: state.ltDisplayName,
+              isHost: true
+            });
+          }
         }
       }, 2000);
     }
 
-    async function startNtfyJsonStream(ntfyTopic, onConnected) {
+    function startNtfyJsonPolling(ntfyTopic, onReady) {
       if (!ntfyTopic) return;
-      if (state.ltAbortController) {
-        try { state.ltAbortController.abort(); } catch (e) {}
+      if (state.ltPollTimer) {
+        clearInterval(state.ltPollTimer);
+        state.ltPollTimer = null;
       }
-      const controller = new AbortController();
-      state.ltAbortController = controller;
+      let firstDone = false;
 
-      const connectLoop = async () => {
-        while (state.ltRoomCode && !controller.signal.aborted) {
-          try {
-            const resp = await fetch(`https://ntfy.sh/${encodeURIComponent(ntfyTopic)}/json?since=10s`, {
-              signal: controller.signal,
-              cache: 'no-store'
-            });
-            if (!resp.ok || !resp.body) {
-              await new Promise(r => setTimeout(r, 2000));
-              continue;
-            }
-            if (onConnected) onConnected();
-
-            const reader = resp.body.getReader();
-            const decoder = new TextDecoder('utf-8');
-            let buffer = '';
-
-            while (state.ltRoomCode && !controller.signal.aborted) {
-              const { value, done } = await reader.read();
-              if (done) break;
-              buffer += decoder.decode(value, { stream: true });
-              const lines = buffer.split('\n');
-              buffer = lines.pop() || '';
-              for (const line of lines) {
-                const trimmed = line.trim();
-                if (!trimmed) continue;
-                try {
-                  const envelope = JSON.parse(trimmed);
-                  if (envelope && envelope.event === 'message' && envelope.message) {
-                    const pkt = JSON.parse(envelope.message);
-                    handleIncomingListenTogetherPacket(pkt);
-                  }
-                } catch (e) {}
-              }
-            }
-          } catch (e) {
-            if (controller.signal.aborted) return;
-            await new Promise(r => setTimeout(r, 2000));
+      const pollOnce = async () => {
+        if (!state.ltRoomCode) return;
+        try {
+          const sinceParam = state.ltLastNtfyId ? encodeURIComponent(state.ltLastNtfyId) : '15s';
+          const url = `https://ntfy.sh/${encodeURIComponent(ntfyTopic)}/json?poll=1&since=${sinceParam}`;
+          const resp = await fetch(url, { cache: 'no-store' });
+          if (!resp.ok) return;
+          if (!firstDone) {
+            firstDone = true;
+            if (onReady) onReady();
           }
-        }
+          const rawText = await resp.text();
+          if (!rawText) return;
+          const lines = rawText.split('\n');
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+              const envelope = JSON.parse(trimmed);
+              if (envelope && envelope.id) {
+                state.ltLastNtfyId = envelope.id;
+              }
+              if (envelope && envelope.event === 'message' && envelope.message) {
+                const pkt = JSON.parse(envelope.message);
+                handleIncomingListenTogetherPacket(pkt);
+              }
+            } catch (e) {}
+          }
+        } catch (e) {}
       };
-      connectLoop();
+
+      pollOnce();
+      state.ltPollTimer = setInterval(pollOnce, 900);
     }
 
     function publishListenTogetherPacket(packet) {
@@ -4553,13 +4597,9 @@
         try { state.ltConn.send(fullPacket); } catch (e) {}
       }
 
-      // Always send chat, reactions, presence, and explicit play/pause/seek over HTTPS POST to ntfy.sh
-      const isHeartbeat = String(packet.action || '').startsWith('heartbeat');
-      const anyMqttConnected = Array.isArray(state.ltMqttClients) && state.ltMqttClients.some(c => c && c.connected);
-      if (state.ltNtfyTopic && (!isHeartbeat || !anyMqttConnected)) {
+      if (state.ltNtfyTopic) {
         fetch(`https://ntfy.sh/${encodeURIComponent(state.ltNtfyTopic)}`, {
           method: 'POST',
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
           body: serialized
         }).catch(() => {});
       }
@@ -4569,11 +4609,10 @@
       if (!conn) return;
       state.ltConn = conn;
       conn.on('open', () => {
-        state.ltPartnerConnected = true;
-        updateListenTogetherStatusText('Friend connected • Live Sync Active', true);
+        confirmListenTogetherPartnerConnected(state.ltIsHost ? 'Friend' : 'Host');
         publishListenTogetherPacket({
           type: 'presence',
-          action: 'join',
+          action: state.ltIsHost ? 'host-beacon' : 'join-probe',
           sender: state.ltDisplayName,
           isHost: state.ltIsHost
         });
@@ -4582,6 +4621,32 @@
         }
       });
       conn.on('data', data => handleIncomingListenTogetherPacket(data));
+    }
+
+    function confirmListenTogetherPartnerConnected(partnerName) {
+      const wasConnected = state.ltPartnerConnected;
+      state.ltPartnerConnected = true;
+      if (state.ltJoinVerifyTimeout) {
+        clearTimeout(state.ltJoinVerifyTimeout);
+        state.ltJoinVerifyTimeout = null;
+      }
+      if (state.ltJoinRetryTimer) {
+        clearInterval(state.ltJoinRetryTimer);
+        state.ltJoinRetryTimer = null;
+      }
+
+      if (!state.ltIsHost && !wasConnected) {
+        const joinBtn = document.getElementById('lt-join-submit-btn');
+        if (joinBtn) {
+          joinBtn.disabled = false;
+          joinBtn.textContent = 'Join';
+        }
+        closeListenTogetherModal();
+        openListenTogetherChatDock(state.ltRoomCode);
+        showToast(`Connected to room ${state.ltRoomCode}!`);
+      }
+
+      updateListenTogetherStatusText(`${partnerName || 'Partner'} connected • Live Sync Active`, true);
     }
 
     function applyRemotePlaybackState(trackObj, targetTime, shouldPlay) {
@@ -4654,32 +4719,29 @@
         }
       }
 
-      state.ltPartnerConnected = true;
+      const wasConnected = state.ltPartnerConnected;
+      confirmListenTogetherPartnerConnected(data.sender || 'Partner');
 
-      if (data.type === 'presence' && data.action === 'join') {
-        updateListenTogetherStatusText(`${data.sender || 'Friend'} connected • Live Sync Active`, true);
-        state.ltMessages.push({ sender: 'System', text: `${data.sender || 'Friend'} joined the room`, system: true });
-        renderListenTogetherMessages();
-        // Acknowledge back so the newcomer immediately sees us as connected
-        publishListenTogetherPacket({
-          type: 'presence',
-          action: 'ack',
-          sender: state.ltDisplayName,
-          isHost: state.ltIsHost
-        });
-        if (state.ltIsHost && getCurrentTrack()) {
-          broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
+      if (data.type === 'presence') {
+        if (!wasConnected) {
+          state.ltMessages.push({ sender: 'System', text: `${data.sender || 'Partner'} connected`, system: true });
+          renderListenTogetherMessages();
+        }
+        if (data.action === 'join-probe' || data.action === 'join') {
+          publishListenTogetherPacket({
+            type: 'presence',
+            action: 'ack',
+            sender: state.ltDisplayName,
+            isHost: state.ltIsHost
+          });
+          if (state.ltIsHost && getCurrentTrack()) {
+            broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
+          }
         }
         return;
       }
 
-      if (data.type === 'presence' && data.action === 'ack') {
-        updateListenTogetherStatusText(`${data.sender || 'Friend'} connected • Live Sync Active`, true);
-        return;
-      }
-
       if (data.type === 'sync-request') {
-        updateListenTogetherStatusText(`${data.sender || 'Friend'} connected • Live Sync Active`, true);
         if (state.ltIsHost && getCurrentTrack()) {
           broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
         }
@@ -4687,7 +4749,6 @@
       }
 
       if (data.type === 'chat') {
-        updateListenTogetherStatusText(`${data.sender || 'Friend'} connected • Live Sync Active`, true);
         state.ltMessages.push({
           sender: data.sender || 'Friend',
           text: data.text || '',
@@ -4849,6 +4910,14 @@
       if (state.ltJoinRetryTimer) {
         clearInterval(state.ltJoinRetryTimer);
         state.ltJoinRetryTimer = null;
+      }
+      if (state.ltJoinVerifyTimeout) {
+        clearTimeout(state.ltJoinVerifyTimeout);
+        state.ltJoinVerifyTimeout = null;
+      }
+      if (state.ltPollTimer) {
+        clearInterval(state.ltPollTimer);
+        state.ltPollTimer = null;
       }
       if (state.ltBroadcastChannel) {
         try { state.ltBroadcastChannel.close(); } catch (e) {}
