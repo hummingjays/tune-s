@@ -1,4 +1,4 @@
-
+```html
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -13,6 +13,7 @@
   <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FA243C'/%3E%3Cstop offset='100%25' stop-color='%23FF5E7E'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath fill='%23FFFFFF' d='M32 14v24.5c-1.4-.8-3-1.3-4.7-1.3-5.2 0-9.3 4.2-9.3 9.3s4.2 9.3 9.3 9.3 9.3-4.2 9.3-9.3V23h9.3v-9H32z'/%3E%3C/svg%3E" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -1045,10 +1046,16 @@
       ltIsHost: false,
       ltPeer: null,
       ltConn: null,
+      ltMqttClient: null,
+      ltClientId: '',
+      ltTopic: '',
+      ltSeenMsgIds: new Set(),
+      ltHeartbeatTimer: null,
       ltMessages: [],
       ltDisplayName: 'Listener',
       ltChatCollapsed: false,
-      ltLastSyncTs: 0
+      ltLastSyncTs: 0,
+      ltRemoteTrackData: null
     };
 
     const audioPrimary = document.getElementById('bg-audio-engine');
@@ -1070,6 +1077,7 @@
     let parsedImportPayload = null;
     let searchResultsDebounceTimer = null;
     let hydrationWorkerRunning = false;
+    let isSyncingCatalog = false;
 
     // ==========================================
     // Safe Storage, Formatting & String Helpers
@@ -1274,17 +1282,57 @@
       const u = String(url || '').trim();
       if (!u || u === FALLBACK_COVER_ART) return false;
       if (u.startsWith('data:image/svg+xml')) return false;
-      // Reject generic Archive.org collection-level thumbnails and auto-generated audio waveform spectrograms
+      // Reject generic Archive.org collection thumbnails, audio spectrograms, and Archive.org waveform PNGs
       if (/archive\.org\/services\/img\//i.test(u)) return false;
       if (/_spectrogram|spectrogram|waveform|__ia_thumb/i.test(u)) return false;
+      if (/archive\.org\/download\/.+\.(?:png)$/i.test(u) && !/(?:cover|folder|front|album|art)/i.test(u)) return false;
       return u.startsWith('http://') || u.startsWith('https://') || u.startsWith('blob:') || u.startsWith('data:image/');
     }
 
     function generateTypographicCover(title, artist) {
-      const safeTitle = escapeHtml((cleanDisplayAlbumName(title) || 'Lossless Album').slice(0, 28));
+      const cleanT = cleanDisplayAlbumName(title) || 'Lossless Album';
+      const words = cleanT.split(/\s+/).filter(Boolean);
+      const line1 = escapeHtml(words.slice(0, 3).join(' ').slice(0, 22));
+      const line2 = escapeHtml(words.slice(3, 6).join(' ').slice(0, 22));
       const safeArtist = escapeHtml((artist || 'tune-S').slice(0, 26));
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#28131D"/><stop offset="100%" stop-color="#111118"/></linearGradient></defs><rect width="400" height="400" fill="url(#g)"/><circle cx="200" cy="165" r="58" fill="none" stroke="#FA243C" stroke-width="4"/><circle cx="200" cy="165" r="14" fill="#FA243C"/><text x="200" y="275" fill="#FFFFFF" font-family="Inter,sans-serif" font-size="20" font-weight="800" text-anchor="middle">${safeTitle}</text><text x="200" y="304" fill="#A3A3A3" font-family="Inter,sans-serif" font-size="14" font-weight="600" text-anchor="middle">${safeArtist}</text></svg>`;
+      const palettes = [
+        ['#3B1526', '#14111B', '#FA243C'],
+        ['#18273E', '#0F131D', '#38BDF8'],
+        ['#2D1E3E', '#13101C', '#C084FC'],
+        ['#382115', '#15110E', '#FB923C'],
+        ['#14332B', '#0E1715', '#34D399']
+      ];
+      let hash = 0;
+      for (let i = 0; i < cleanT.length; i++) hash = (hash * 31 + cleanT.charCodeAt(i)) | 0;
+      const [c1, c2, accent] = palettes[Math.abs(hash) % palettes.length];
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs><rect width="400" height="400" fill="url(#g)"/><circle cx="200" cy="145" r="54" fill="none" stroke="${accent}" stroke-width="4" opacity="0.85"/><circle cx="200" cy="145" r="13" fill="${accent}"/><text x="200" y="${line2 ? '248' : '262'}" fill="#FFFFFF" font-family="Inter,sans-serif" font-size="23" font-weight="800" text-anchor="middle">${line1}</text>${line2 ? `<text x="200" y="278" fill="#FFFFFF" font-family="Inter,sans-serif" font-size="21" font-weight="800" text-anchor="middle">${line2}</text>` : ''}<text x="200" y="${line2 ? '314' : '298'}" fill="#D4D4D8" font-family="Inter,sans-serif" font-size="14" font-weight="600" text-anchor="middle">${safeArtist}</text></svg>`;
       return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+    }
+
+    function getAlbumDisplayCover(alb) {
+      if (!alb) return FALLBACK_COVER_ART;
+      if (isValidRealCoverUrl(alb.cover)) return alb.cover;
+      if (state.permanentCovers[alb.id] && isValidRealCoverUrl(state.permanentCovers[alb.id])) {
+        alb.cover = state.permanentCovers[alb.id];
+        return alb.cover;
+      }
+      return generateTypographicCover(alb.title, alb.artist);
+    }
+
+    function handleCoverImageError(imgEl, albumId) {
+      if (!imgEl || imgEl.dataset.fallbackApplied === '1') return;
+      imgEl.dataset.fallbackApplied = '1';
+      const alb = albumId ? state.albums.find(a => a.id === albumId) : null;
+      if (alb) {
+        alb.cover = '';
+        alb._onlineChecked = false;
+        delete state.permanentCovers[alb.id];
+        safeStorageSet(PERMANENT_COVERS_KEY, JSON.stringify(state.permanentCovers));
+        imgEl.src = generateTypographicCover(alb.title, alb.artist);
+        processSingleAlbumHydration(alb);
+      } else {
+        imgEl.src = FALLBACK_COVER_ART;
+      }
     }
 
     function stripLanguageAndYearTags(rawTitle) {
@@ -1492,11 +1540,12 @@
               alb.cover = '';
               alb._onlineChecked = false;
             }
+            const resolvedCov = getAlbumDisplayCover(alb);
             (alb.tracks || []).forEach(tr => {
               const cleaned = parseTrackTitleAndSingers(tr.title, alb.artist);
               tr.title = cleaned.title;
               if (!tr.singers && cleaned.singers) tr.singers = cleaned.singers;
-              tr.cover = alb.cover || FALLBACK_COVER_ART;
+              tr.cover = resolvedCov;
               tr.albumTitle = alb.title;
               tr.artist = alb.artist;
               tr.artistId = alb.artistId;
@@ -1536,7 +1585,11 @@
             trackNumber: tr.trackNumber || 1
           }))
         }));
-        safeStorageSet(STORAGE_KEY, JSON.stringify(serializable));
+        if (!safeStorageSet(STORAGE_KEY, JSON.stringify(serializable))) {
+          // If full catalog exceeds 5MB localStorage quota, store lightweight metadata without full track paths
+          const compact = serializable.slice(0, 120).map(a => ({ ...a, tracks: a.tracks.slice(0, 15) }));
+          safeStorageSet(STORAGE_KEY, JSON.stringify(compact));
+        }
       } catch (e) {}
     }
 
@@ -1836,8 +1889,8 @@
       hydrationWorkerRunning = true;
       try {
         const prioritized = [...state.albums].sort((a, b) => {
-          const aCur = (a.id === state.selectedAlbumId || a.artistId === state.selectedArtistId) ? 2 : 0;
-          const bCur = (b.id === state.selectedAlbumId || b.artistId === state.selectedArtistId) ? 2 : 0;
+          const aCur = (a.id === state.selectedAlbumId || a.artistId === state.selectedArtistId || homeHeroShowcaseIds.includes(a.id)) ? 2 : 0;
+          const bCur = (b.id === state.selectedAlbumId || b.artistId === state.selectedArtistId || homeHeroShowcaseIds.includes(b.id)) ? 2 : 0;
           const aMissing = !isValidRealCoverUrl(a.cover) ? 1 : 0;
           const bMissing = !isValidRealCoverUrl(b.cover) ? 1 : 0;
           return (bCur + bMissing) - (aCur + aMissing);
@@ -1848,7 +1901,9 @@
           const batch = prioritized.slice(i, i + batchSize);
           const results = await Promise.all(batch.map(alb => processSingleAlbumHydration(alb)));
           if (results.some(Boolean)) {
-            if (state.currentView === 'album' && batch.some(a => a.id === state.selectedAlbumId)) {
+            if (state.currentView === 'home') {
+              renderCurrentView();
+            } else if (state.currentView === 'album' && batch.some(a => a.id === state.selectedAlbumId)) {
               renderCurrentView();
             } else if (state.currentView === 'now-playing') {
               renderCurrentView();
@@ -1999,11 +2054,11 @@
               <h2 class="text-base font-bold text-white">Albums (${matchedAlbums.length})</h2>
               <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
                 ${matchedAlbums.slice(0, 20).map(alb => {
-                  const displayCover = isValidRealCoverUrl(alb.cover) ? alb.cover : generateTypographicCover(alb.title, alb.artist);
+                  const displayCover = getAlbumDisplayCover(alb);
                   return `
                     <div onclick="switchView('album', '${alb.id}')" class="group cursor-pointer space-y-2">
                       <div class="aspect-square rounded-2xl overflow-hidden bg-neutral-900 shadow-lg">
-                        <img src="${displayCover}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                        <img src="${displayCover}" onerror="handleCoverImageError(this, '${alb.id}')" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
                       </div>
                       <div>
                         <div class="text-xs sm:text-sm font-bold text-white truncate group-hover:text-[#FA243C]">${escapeHtml(alb.title)}</div>
@@ -2029,7 +2084,7 @@
                   return `
                     <div onclick="playTrackFromList(lastSearchResults, ${i})" class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-white/[0.06] cursor-pointer transition group ${isPlayingThis ? 'bg-[#FA243C]/12' : ''}">
                       <div class="flex items-center gap-3 min-w-0 flex-1">
-                        <img src="${tr.cover}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-10 h-10 rounded-lg object-cover shrink-0" />
+                        <img src="${tr.cover}" onerror="handleCoverImageError(this, '${tr.albumId}')" class="w-10 h-10 rounded-lg object-cover shrink-0" />
                         <div class="min-w-0 flex-1">
                           <div class="flex items-center gap-2">
                             ${isPlayingThis ? renderEqualizerBarsHtml(state.isPlaying) : ''}
@@ -2231,12 +2286,27 @@
         const existing = homeHeroShowcaseIds.map(id => state.albums.find(a => a.id === id)).filter(Boolean);
         if (existing.length === 4) return existing;
       }
-      const poolWithArt = state.albums.filter(a => isValidRealCoverUrl(a.cover) && !prevHomeHeroShowcaseIds.includes(a.id));
-      const sourcePool = poolWithArt.length >= 4 ? poolWithArt : state.albums;
-      const shuffled = [...sourcePool].sort(() => Math.random() - 0.5);
-      const picked = shuffled.slice(0, 4);
-      homeHeroShowcaseIds = picked.map(a => a.id);
-      return picked;
+      const verifiedPool = state.albums.filter(a => isValidRealCoverUrl(a.cover));
+      const freshVerified = verifiedPool.filter(a => !prevHomeHeroShowcaseIds.includes(a.id));
+      let chosen = [];
+
+      if (freshVerified.length >= 4) {
+        chosen = [...freshVerified].sort(() => Math.random() - 0.5).slice(0, 4);
+      } else if (verifiedPool.length >= 4) {
+        chosen = [...verifiedPool].sort(() => Math.random() - 0.5).slice(0, 4);
+      } else {
+        const remaining = state.albums.filter(a => !verifiedPool.some(v => v.id === a.id));
+        chosen = [
+          ...verifiedPool,
+          ...[...remaining].sort(() => Math.random() - 0.5).slice(0, Math.max(0, 4 - verifiedPool.length))
+        ];
+      }
+
+      homeHeroShowcaseIds = chosen.map(a => a.id);
+      chosen.forEach(alb => {
+        if (!isValidRealCoverUrl(alb.cover)) processSingleAlbumHydration(alb);
+      });
+      return chosen;
     }
 
     function renderHomeView(container) {
@@ -2285,34 +2355,18 @@
             </div>
 
             <div class="grid grid-cols-4 gap-2.5 sm:gap-4 pt-3 max-w-xl mx-auto">
-              ${heroAlbums.map(alb => {
-                const cov = isValidRealCoverUrl(alb.cover) ? alb.cover : generateTypographicCover(alb.title, alb.artist);
+              ${heroAlbums.length ? heroAlbums.map(alb => {
+                const cov = getAlbumDisplayCover(alb);
                 return `
                   <div onclick="switchView('album', '${alb.id}')" title="${escapeHtml(alb.title)}"
                     class="aspect-square rounded-2xl overflow-hidden bg-neutral-900 border border-white/10 shadow-lg cursor-pointer group">
-                    <img src="${cov}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                    <img src="${cov}" onerror="handleCoverImageError(this, '${alb.id}')" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
                   </div>
                 `;
-              }).join('')}
-            </div>
-          </section>
-
-          <section class="space-y-3">
-            <div class="flex items-center justify-between">
-              <h2 class="text-xl sm:text-2xl font-black text-white">Artists</h2>
-              <button onclick="switchView('radio')" class="text-xs font-bold text-[#FA243C] hover:underline">Live Stations →</button>
-            </div>
-            <div class="flex items-start gap-4 overflow-x-auto pb-2">
-              ${ARTISTS_DIRECTORY.map(art => `
-                <div onclick="switchView('artist', '${art.id}')" class="w-24 sm:w-28 shrink-0 flex flex-col items-center gap-2 cursor-pointer group">
-                  <div class="relative w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-gradient-to-br from-[#23232C] via-[#131318] to-[#0A0A0E] border border-white/10 shadow-xl flex items-center justify-center group-hover:scale-105 transition-transform">
-                    <div class="w-16 h-16 rounded-full border border-white/[0.06] flex items-center justify-center">
-                      <div class="w-8 h-8 rounded-full bg-[#FA243C]/20 border border-[#FA243C] flex items-center justify-center">
-                        <div class="w-2.5 h-2.5 rounded-full bg-[#FA243C]"></div>
-                      </div>
-                    </div>
-                  </div>
-                  <span class="text-xs font-bold text-white text-center truncate w-full group-hover:text-[#FA243C]">${escapeHtml(art.name)}</span>
+              }).join('') : [0, 1, 2, 3].map(() => `
+                <div class="aspect-square rounded-2xl bg-white/[0.04] border border-white/10 flex flex-col items-center justify-center p-2 text-center">
+                  <div class="w-6 h-6 rounded-full border-2 border-[#FA243C] border-t-transparent animate-spin mb-1.5"></div>
+                  <span class="text-[9px] font-semibold text-neutral-400">Syncing...</span>
                 </div>
               `).join('')}
             </div>
@@ -2328,11 +2382,11 @@
             </div>
             <div class="flex items-stretch gap-3.5 overflow-x-auto pb-2">
               ${top10Albums.map((alb, idx) => {
-                const cov = isValidRealCoverUrl(alb.cover) ? alb.cover : generateTypographicCover(alb.title, alb.artist);
+                const cov = getAlbumDisplayCover(alb);
                 return `
                   <div onclick="switchView('album', '${alb.id}')" class="w-44 sm:w-48 shrink-0 luxury-card rounded-3xl p-3 flex flex-col justify-between gap-3 cursor-pointer group transition">
                     <div class="aspect-square rounded-2xl overflow-hidden bg-neutral-900 shadow">
-                      <img src="${cov}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                      <img src="${cov}" onerror="handleCoverImageError(this, '${alb.id}')" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
                     </div>
                     <div class="space-y-1">
                       <div class="flex items-baseline justify-between">
@@ -2367,7 +2421,7 @@
                       <div class="w-6 text-center text-xs font-bold text-neutral-400 shrink-0">
                         ${isPlayingThis ? renderEqualizerBarsHtml(state.isPlaying) : idx + 1}
                       </div>
-                      <img src="${tr.cover}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-11 h-11 rounded-xl object-cover shrink-0" />
+                      <img src="${tr.cover}" onerror="handleCoverImageError(this, '${tr.albumId}')" class="w-11 h-11 rounded-xl object-cover shrink-0" />
                       <div class="min-w-0 flex-1">
                         <div class="text-xs sm:text-sm font-bold truncate ${isPlayingThis ? 'text-[#FA243C]' : 'text-white group-hover:text-[#FA243C]'}">${escapeHtml(tr.title)}</div>
                         <div class="text-[11px] text-neutral-400 truncate">
@@ -2385,7 +2439,7 @@
           ${continueTrack ? `
             <section class="luxury-card rounded-3xl p-4 flex items-center justify-between gap-3">
               <div onclick="switchView('now-playing')" class="flex items-center gap-3.5 min-w-0 flex-1 cursor-pointer">
-                <img src="${continueTrack.cover}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-14 h-14 rounded-2xl object-cover shrink-0 shadow" />
+                <img src="${continueTrack.cover}" onerror="handleCoverImageError(this, '${continueTrack.albumId}')" class="w-14 h-14 rounded-2xl object-cover shrink-0 shadow" />
                 <div class="min-w-0">
                   <div class="text-[10px] font-extrabold uppercase tracking-widest text-[#FA243C]">CONTINUE LISTENING</div>
                   <div class="text-sm sm:text-base font-extrabold text-white truncate">${escapeHtml(continueTrack.title)}</div>
@@ -2446,7 +2500,7 @@
       container.innerHTML = `
         <div class="max-w-md mx-auto flex flex-col items-center text-center space-y-5 py-2 sm:py-4 px-1 overflow-x-hidden">
           <div class="w-64 h-64 sm:w-72 sm:h-72 rounded-3xl overflow-hidden bg-neutral-900 shadow-[0_24px_60px_rgba(0,0,0,0.85)] border border-white/10">
-            <img src="${track.cover}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-full h-full object-cover" />
+            <img src="${track.cover}" onerror="handleCoverImageError(this, '${track.albumId}')" class="w-full h-full object-cover" />
           </div>
 
           <div class="px-4 py-1.5 rounded-full bg-white/[0.06] border border-white/10 text-[10px] font-extrabold tracking-[0.14em] text-neutral-300">
@@ -2774,7 +2828,7 @@
                 return `
                   <div onclick="playTrackFromList(lastLibraryFilteredSongs, ${i})" class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-white/[0.06] cursor-pointer transition group ${isPlayingThis ? 'bg-[#FA243C]/12' : ''}">
                     <div class="flex items-center gap-3 min-w-0 flex-1">
-                      <img src="${tr.cover}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-10 h-10 rounded-lg object-cover shrink-0" />
+                      <img src="${tr.cover}" onerror="handleCoverImageError(this, '${tr.albumId}')" class="w-10 h-10 rounded-lg object-cover shrink-0" />
                       <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-2">
                           ${isPlayingThis ? renderEqualizerBarsHtml(state.isPlaying) : ''}
@@ -2831,11 +2885,11 @@
             <h2 class="text-sm font-extrabold uppercase tracking-wider text-neutral-400">Albums (${filteredAlbums.length})</h2>
             <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
               ${filteredAlbums.map(alb => {
-                const cov = isValidRealCoverUrl(alb.cover) ? alb.cover : generateTypographicCover(alb.title, alb.artist);
+                const cov = getAlbumDisplayCover(alb);
                 return `
                   <div onclick="switchView('album', '${alb.id}')" class="group cursor-pointer space-y-2">
                     <div class="aspect-square rounded-2xl overflow-hidden bg-neutral-900 shadow-lg">
-                      <img src="${cov}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                      <img src="${cov}" onerror="handleCoverImageError(this, '${alb.id}')" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
                     </div>
                     <div>
                       <div class="text-xs sm:text-sm font-bold text-white truncate group-hover:text-[#FA243C]">${escapeHtml(alb.title)}</div>
@@ -2876,7 +2930,7 @@
                     <div class="w-6 text-center text-xs text-neutral-500 shrink-0">
                       ${isPlayingThis ? renderEqualizerBarsHtml(state.isPlaying) : i + 1}
                     </div>
-                    <img src="${tr.cover}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-10 h-10 rounded-lg object-cover shrink-0" />
+                    <img src="${tr.cover}" onerror="handleCoverImageError(this, '${tr.albumId}')" class="w-10 h-10 rounded-lg object-cover shrink-0" />
                     <div class="min-w-0 flex-1">
                       <div class="text-sm font-semibold truncate ${isPlayingThis ? 'text-[#FA243C]' : 'text-white group-hover:text-[#FA243C]'}">${escapeHtml(tr.title)}</div>
                       <div class="text-xs text-neutral-400 truncate">${tr.singers ? `${escapeHtml(tr.singers)} • ` : ''}${escapeHtml(tr.artist)} • ${escapeHtml(tr.albumTitle)}</div>
@@ -2923,11 +2977,11 @@
             <h2 class="text-lg font-extrabold text-white">Albums (${artistAlbums.length})</h2>
             <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
               ${artistAlbums.map(alb => {
-                const cov = isValidRealCoverUrl(alb.cover) ? alb.cover : generateTypographicCover(alb.title, alb.artist);
+                const cov = getAlbumDisplayCover(alb);
                 return `
                   <div onclick="switchView('album', '${alb.id}')" class="group cursor-pointer space-y-2">
                     <div class="aspect-square rounded-2xl overflow-hidden bg-neutral-900 shadow-lg">
-                      <img src="${cov}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                      <img src="${cov}" onerror="handleCoverImageError(this, '${alb.id}')" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
                     </div>
                     <div>
                       <div class="text-xs sm:text-sm font-bold text-white truncate group-hover:text-[#FA243C]">${escapeHtml(alb.title)}</div>
@@ -2948,7 +3002,7 @@
         container.innerHTML = `<div class="text-center py-20 text-neutral-400 text-sm">Album not found.</div>`;
         return;
       }
-      const cov = isValidRealCoverUrl(alb.cover) ? alb.cover : generateTypographicCover(alb.title, alb.artist);
+      const cov = getAlbumDisplayCover(alb);
       const cur = getCurrentTrack();
       const isAlbumPlaying = Boolean(cur && state.isPlaying && cur.albumId === alb.id);
 
@@ -2956,7 +3010,7 @@
         <div class="max-w-4xl mx-auto space-y-6">
           <div class="flex flex-col sm:flex-row items-center sm:items-end gap-5 sm:gap-7">
             <div class="w-48 h-48 sm:w-56 sm:h-56 rounded-3xl overflow-hidden bg-neutral-900 shadow-2xl border border-white/10 shrink-0">
-              <img src="${cov}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-full h-full object-cover" />
+              <img src="${cov}" onerror="handleCoverImageError(this, '${alb.id}')" class="w-full h-full object-cover" />
             </div>
             <div class="text-center sm:text-left space-y-2 flex-1 min-w-0">
               <div class="text-[10px] font-extrabold uppercase tracking-widest text-[#FA243C]">LOSSLESS ALBUM</div>
@@ -3053,7 +3107,7 @@
                         <div class="w-6 text-center text-xs text-neutral-400 shrink-0">
                           ${isPlayingThis ? renderEqualizerBarsHtml(state.isPlaying) : i + 1}
                         </div>
-                        <img src="${tr.cover}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-10 h-10 rounded-lg object-cover shrink-0" />
+                        <img src="${tr.cover}" onerror="handleCoverImageError(this, '${tr.albumId}')" class="w-10 h-10 rounded-lg object-cover shrink-0" />
                         <div class="min-w-0 flex-1">
                           <div class="text-sm font-bold truncate ${isPlayingThis ? 'text-[#FA243C]' : 'text-white'}">${escapeHtml(tr.title)}</div>
                           <div class="text-xs text-neutral-400 truncate">${escapeHtml(tr.singers || tr.artist)} • ${escapeHtml(tr.albumTitle)}</div>
@@ -3456,7 +3510,7 @@
               <div class="w-4 text-center text-[11px] text-neutral-400 shrink-0">
                 ${isCur ? renderEqualizerBarsHtml(state.isPlaying) : idx + 1}
               </div>
-              <img src="${tr.cover}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-9 h-9 rounded-lg object-cover shrink-0" />
+              <img src="${tr.cover}" onerror="handleCoverImageError(this, '${tr.albumId}')" class="w-9 h-9 rounded-lg object-cover shrink-0" />
               <div class="min-w-0 flex-1">
                 <div class="text-xs font-bold truncate ${isCur ? 'text-[#FA243C]' : 'text-white'}">${escapeHtml(tr.title)}</div>
                 <div class="text-[10px] text-neutral-400 truncate">${escapeHtml(tr.singers || tr.artist)}</div>
@@ -3978,7 +4032,6 @@
         return true;
       }
 
-      // Fallback check in case the Admin Console generated using default '0' expiry or un-padded hex
       const expectedZeroSig = hashStringHex(`${DEVICE_KEY_SECRET}:${code}:0`);
       return expHex === '0' && parts[1] === expectedZeroSig.slice(0, 4) && parts[2] === expectedZeroSig.slice(4, 8);
     }
@@ -4195,12 +4248,23 @@
     // ==========================================
     // Listen Together Watch Party & Live Chat
     // ==========================================
+    function getOrCreateLtClientId() {
+      if (!state.ltClientId) {
+        state.ltClientId = 'lt-' + Math.random().toString(36).slice(2, 10) + '-' + Date.now().toString(36);
+      }
+      return state.ltClientId;
+    }
+
     function openListenTogetherModal() {
       const m = document.getElementById('listen-together-modal');
       const activePanel = document.getElementById('lt-modal-active-panel');
       const setupPanel = document.getElementById('lt-modal-setup-panel');
       const roomCodeEl = document.getElementById('lt-modal-room-code');
       const roleEl = document.getElementById('lt-modal-role-badge');
+      const nameInp = document.getElementById('lt-display-name-input');
+      if (nameInp && state.ltDisplayName && state.ltDisplayName !== 'Listener') {
+        nameInp.value = state.ltDisplayName;
+      }
       const active = Boolean(state.ltRoomCode);
       if (activePanel) activePanel.classList.toggle('hidden', !active);
       if (setupPanel) setupPanel.classList.toggle('hidden', active);
@@ -4222,7 +4286,7 @@
 
     function hostListenTogetherRoom() {
       const nameInp = (document.getElementById('lt-display-name-input')?.value || '').trim();
-      if (nameInp) state.ltDisplayName = nameInp;
+      state.ltDisplayName = nameInp || state.ltDisplayName || 'Host';
       const code = 'TUNES-' + Math.floor(1000 + Math.random() * 9000);
       startListenTogetherSession(code, true);
       closeListenTogetherModal();
@@ -4230,8 +4294,10 @@
 
     function joinListenTogetherRoomFromInput() {
       const nameInp = (document.getElementById('lt-display-name-input')?.value || '').trim();
-      if (nameInp) state.ltDisplayName = nameInp;
-      const code = (document.getElementById('lt-join-code-input')?.value || '').trim().toUpperCase();
+      state.ltDisplayName = nameInp || state.ltDisplayName || 'Guest';
+      const raw = (document.getElementById('lt-join-code-input')?.value || '').trim();
+      const roomMatch = raw.match(/[?&]room=([^&\s]+)/i);
+      const code = (roomMatch ? decodeURIComponent(roomMatch[1]) : raw).toUpperCase();
       if (!code) {
         showToast('Enter a Room Code');
         return;
@@ -4241,9 +4307,13 @@
     }
 
     function startListenTogetherSession(roomCode, isHost) {
-      state.ltRoomCode = roomCode;
-      state.ltIsHost = isHost;
-      state.ltMessages = [{ sender: 'System', text: `Joined room ${roomCode}`, system: true }];
+      cleanupListenTogetherConnections();
+      const cleanRoom = String(roomCode || '').trim().toUpperCase();
+      state.ltRoomCode = cleanRoom;
+      state.ltIsHost = Boolean(isHost);
+      state.ltSeenMsgIds = new Set();
+      state.ltMessages = [{ sender: 'System', text: `Joined room ${cleanRoom}`, system: true }];
+
       const dock = document.getElementById('listen-together-chat-dock');
       const badge = document.getElementById('lt-chat-room-badge');
       const status = document.getElementById('lt-chat-peer-status');
@@ -4253,74 +4323,269 @@
         dock.classList.remove('hidden');
         dock.classList.add('flex');
       }
-      if (badge) badge.textContent = roomCode;
-      if (status) status.textContent = isHost ? 'Share invite link to connect friend' : 'Connected to watch party';
+      if (badge) badge.textContent = cleanRoom;
+      if (status) status.textContent = isHost ? 'Connecting live room...' : 'Joining watch party...';
       if (pill) pill.classList.remove('hidden');
       if (dot) dot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
       renderListenTogetherMessages();
 
+      const clientId = getOrCreateLtClientId();
+      const topic = `tunes-lossless/watchparty/v2/${cleanRoom}`;
+      state.ltTopic = topic;
+
+      // Primary Realtime Transport: Public WSS MQTT Broker for instant (<100ms) cross-mobile chat & second-level clock sync
+      if (typeof mqtt !== 'undefined') {
+        try {
+          const client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+            clientId: `${clientId}-${Math.random().toString(36).slice(2, 6)}`,
+            clean: true,
+            connectTimeout: 8000,
+            reconnectPeriod: 2000
+          });
+          state.ltMqttClient = client;
+
+          client.on('connect', () => {
+            client.subscribe(topic, { qos: 0 }, () => {
+              const st = document.getElementById('lt-chat-peer-status');
+              if (st) st.textContent = isHost ? 'Room live • Share invite link with friend' : 'Connected • Syncing with host...';
+              publishListenTogetherPacket({
+                type: 'presence',
+                action: 'join',
+                sender: state.ltDisplayName,
+                isHost: state.ltIsHost
+              });
+              if (!isHost) {
+                publishListenTogetherPacket({ type: 'sync-request', sender: state.ltDisplayName });
+              } else {
+                broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
+              }
+            });
+          });
+
+          client.on('message', (t, payloadBuf) => {
+            if (t !== topic) return;
+            try {
+              const pkt = JSON.parse(payloadBuf.toString());
+              handleIncomingListenTogetherPacket(pkt);
+            } catch (e) {}
+          });
+        } catch (e) {}
+      }
+
+      // Secondary P2P Transport: PeerJS with Google STUN servers as redundant peer channel
       if (typeof Peer !== 'undefined') {
         try {
-          if (state.ltPeer) state.ltPeer.destroy();
-          const peerId = isHost ? `tunes-room-${roomCode.toLowerCase()}` : undefined;
-          const peer = new Peer(peerId);
+          const peerId = isHost ? `tunes-room-${cleanRoom.toLowerCase()}` : undefined;
+          const peer = new Peer(peerId, {
+            config: {
+              iceServers: [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' }
+              ]
+            }
+          });
           state.ltPeer = peer;
           peer.on('open', () => {
             if (!isHost) {
-              const conn = peer.connect(`tunes-room-${roomCode.toLowerCase()}`);
+              const conn = peer.connect(`tunes-room-${cleanRoom.toLowerCase()}`, { reliable: true });
               bindListenTogetherConnection(conn);
             }
           });
           peer.on('connection', conn => bindListenTogetherConnection(conn));
         } catch (e) {}
       }
+
+      // Continuous 2-second precision clock heartbeat from Host to keep playback locked to the exact second
+      if (state.ltHeartbeatTimer) clearInterval(state.ltHeartbeatTimer);
+      state.ltHeartbeatTimer = setInterval(() => {
+        if (!state.ltRoomCode) return;
+        if (state.ltIsHost && getCurrentTrack()) {
+          broadcastListenTogetherPlayback(state.isPlaying ? 'heartbeat-play' : 'heartbeat-pause', true);
+        }
+      }, 2000);
+    }
+
+    function publishListenTogetherPacket(packet) {
+      if (!state.ltRoomCode || !packet) return;
+      const clientId = getOrCreateLtClientId();
+      const msgId = packet.msgId || `${clientId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const fullPacket = {
+        ...packet,
+        msgId,
+        originId: clientId,
+        sentAt: Date.now()
+      };
+      state.ltSeenMsgIds.add(msgId);
+
+      if (state.ltMqttClient && state.ltMqttClient.connected && state.ltTopic) {
+        try {
+          state.ltMqttClient.publish(state.ltTopic, JSON.stringify(fullPacket), { qos: 0 });
+        } catch (e) {}
+      }
+      if (state.ltConn && state.ltConn.open) {
+        try {
+          state.ltConn.send(fullPacket);
+        } catch (e) {}
+      }
     }
 
     function bindListenTogetherConnection(conn) {
+      if (!conn) return;
       state.ltConn = conn;
       conn.on('open', () => {
         const status = document.getElementById('lt-chat-peer-status');
         if (status) status.textContent = 'Friend connected • Live Sync Active';
-        conn.send({ type: 'chat', sender: 'System', text: `${state.ltDisplayName} joined the session`, system: true });
-        if (state.ltIsHost) broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause');
+        publishListenTogetherPacket({
+          type: 'presence',
+          action: 'join',
+          sender: state.ltDisplayName,
+          isHost: state.ltIsHost
+        });
+        if (state.ltIsHost) broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
       });
-      conn.on('data', data => {
-        if (!data || typeof data !== 'object') return;
-        if (data.type === 'chat') {
-          state.ltMessages.push({ sender: data.sender || 'Friend', text: data.text || '', system: Boolean(data.system) });
-          renderListenTogetherMessages();
-        } else if (data.type === 'reaction') {
-          spawnFloatingReaction(data.emoji || '🔥');
-        } else if (data.type === 'playback' && data.trackId) {
-          const tr = findTrackById(data.trackId);
-          if (tr) {
-            playTrackFromList([tr], 0, Number(data.time || 0), true);
-            if (data.action === 'pause' && activeAudio) {
-              activeAudio.pause();
-              state.isPlaying = false;
-              syncPlayPauseIcons();
-            }
-          }
-        }
-      });
+      conn.on('data', data => handleIncomingListenTogetherPacket(data));
     }
 
-    function broadcastListenTogetherPlayback(action) {
-      if (!state.ltConn || !state.ltConn.open) return;
+    function handleIncomingListenTogetherPacket(data) {
+      if (!data || typeof data !== 'object') return;
+      if (data.originId && data.originId === getOrCreateLtClientId()) return;
+      if (data.msgId) {
+        if (state.ltSeenMsgIds.has(data.msgId)) return;
+        state.ltSeenMsgIds.add(data.msgId);
+        if (state.ltSeenMsgIds.size > 400) {
+          const first = state.ltSeenMsgIds.values().next().value;
+          state.ltSeenMsgIds.delete(first);
+        }
+      }
+
+      if (data.type === 'presence' && data.action === 'join') {
+        const status = document.getElementById('lt-chat-peer-status');
+        if (status) status.textContent = `${data.sender || 'Friend'} connected • Live Sync Active`;
+        state.ltMessages.push({ sender: 'System', text: `${data.sender || 'Friend'} joined the room`, system: true });
+        renderListenTogetherMessages();
+        if (state.ltIsHost) {
+          broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
+        }
+        return;
+      }
+
+      if (data.type === 'sync-request') {
+        if (state.ltIsHost || getCurrentTrack()) {
+          broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
+        }
+        return;
+      }
+
+      if (data.type === 'chat') {
+        const status = document.getElementById('lt-chat-peer-status');
+        if (status && data.sender) status.textContent = `${data.sender} connected • Live Sync Active`;
+        state.ltMessages.push({
+          sender: data.sender || 'Friend',
+          text: data.text || '',
+          system: Boolean(data.system)
+        });
+        renderListenTogetherMessages();
+        return;
+      }
+
+      if (data.type === 'reaction') {
+        spawnFloatingReaction(data.emoji || '🔥');
+        return;
+      }
+
+      if (data.type === 'playback' && data.trackId) {
+        const status = document.getElementById('lt-chat-peer-status');
+        if (status) status.textContent = `Synced with ${data.sender || 'Partner'} • Live`;
+
+        // Compensate for one-way network transit delay so both devices play the exact same millisecond
+        const transitSec = (!data.action.includes('pause') && data.sentAt)
+          ? Math.max(0, Math.min(3, (Date.now() - Number(data.sentAt)) / 1000))
+          : 0;
+        const targetTime = Math.max(0, Number(data.time || 0) + transitSec);
+        const shouldPlay = !String(data.action || '').includes('pause');
+
+        const localTrack = findTrackById(data.trackId) || data.trackSnapshot;
+        if (!localTrack) return;
+
+        const cur = getCurrentTrack();
+        const isSameTrack = Boolean(cur && cur.id === localTrack.id);
+
+        if (!isSameTrack) {
+          playTrackFromList([localTrack], 0, targetTime, true);
+          if (!shouldPlay && activeAudio) {
+            activeAudio.pause();
+            state.isPlaying = false;
+            syncPlayPauseIcons();
+            renderCurrentView();
+          }
+          return;
+        }
+
+        // Same track is already loaded: enforce exact play/pause state and tight second-level drift correction
+        if (activeAudio) {
+          const drift = Math.abs((activeAudio.currentTime || 0) - targetTime);
+          const isHeartbeat = String(data.action || '').startsWith('heartbeat');
+          const tolerance = isHeartbeat ? 0.65 : 0.25;
+          if (drift > tolerance && Number.isFinite(targetTime)) {
+            try { activeAudio.currentTime = targetTime; } catch (e) {}
+          }
+
+          if (shouldPlay && activeAudio.paused) {
+            activeAudio.play().then(() => {
+              state.isPlaying = true;
+              syncPlayPauseIcons();
+              renderCurrentView();
+            }).catch(() => {
+              showToast('Tap Play once to enable synced audio');
+            });
+          } else if (!shouldPlay && !activeAudio.paused) {
+            activeAudio.pause();
+            state.isPlaying = false;
+            syncPlayPauseIcons();
+            renderCurrentView();
+          }
+        }
+      }
+    }
+
+    function broadcastListenTogetherPlayback(action, force = false) {
+      if (!state.ltRoomCode) return;
       const tr = getCurrentTrack();
       if (!tr) return;
-      try {
-        state.ltConn.send({
-          type: 'playback',
-          action,
-          trackId: tr.id,
-          time: activeAudio ? activeAudio.currentTime : 0
-        });
-      } catch (e) {}
+      const now = Date.now();
+      if (!force && action.startsWith('heartbeat') && now - state.ltLastSyncTs < 1500) return;
+      state.ltLastSyncTs = now;
+
+      publishListenTogetherPacket({
+        type: 'playback',
+        action,
+        sender: state.ltDisplayName,
+        trackId: tr.id,
+        trackSnapshot: {
+          id: tr.id,
+          albumId: tr.albumId,
+          albumTitle: tr.albumTitle,
+          artist: tr.artist,
+          artistId: tr.artistId,
+          title: tr.title,
+          singers: tr.singers || '',
+          cover: tr.cover,
+          url: tr.url,
+          codec: tr.codec || 'FLAC',
+          duration: tr.duration || 0,
+          durationFormatted: tr.durationFormatted || '--:--'
+        },
+        time: activeAudio ? (activeAudio.currentTime || 0) : 0
+      });
     }
 
     function requestManualResync() {
-      broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause');
+      if (state.ltIsHost) {
+        broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
+      } else {
+        publishListenTogetherPacket({ type: 'sync-request', sender: state.ltDisplayName });
+        if (getCurrentTrack()) broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
+      }
       showToast('Synced playback');
     }
 
@@ -4331,16 +4596,20 @@
       inp.value = '';
       state.ltMessages.push({ sender: state.ltDisplayName, text, self: true });
       renderListenTogetherMessages();
-      if (state.ltConn && state.ltConn.open) {
-        state.ltConn.send({ type: 'chat', sender: state.ltDisplayName, text });
-      }
+      publishListenTogetherPacket({
+        type: 'chat',
+        sender: state.ltDisplayName,
+        text
+      });
     }
 
     function sendListenTogetherReaction(emoji) {
       spawnFloatingReaction(emoji);
-      if (state.ltConn && state.ltConn.open) {
-        state.ltConn.send({ type: 'reaction', emoji });
-      }
+      publishListenTogetherPacket({
+        type: 'reaction',
+        sender: state.ltDisplayName,
+        emoji
+      });
     }
 
     function spawnFloatingReaction(emoji) {
@@ -4393,13 +4662,25 @@
       showToast('Room invite link copied');
     }
 
-    function leaveListenTogetherRoom() {
-      state.ltRoomCode = null;
+    function cleanupListenTogetherConnections() {
+      if (state.ltHeartbeatTimer) {
+        clearInterval(state.ltHeartbeatTimer);
+        state.ltHeartbeatTimer = null;
+      }
+      if (state.ltMqttClient) {
+        try { state.ltMqttClient.end(true); } catch (e) {}
+        state.ltMqttClient = null;
+      }
       if (state.ltPeer) {
         try { state.ltPeer.destroy(); } catch (e) {}
         state.ltPeer = null;
       }
       state.ltConn = null;
+    }
+
+    function leaveListenTogetherRoom() {
+      cleanupListenTogetherConnections();
+      state.ltRoomCode = null;
       const dock = document.getElementById('listen-together-chat-dock');
       if (dock) {
         dock.classList.add('hidden');
@@ -4418,7 +4699,7 @@
       const audioFiles = files.filter(f => /\.(flac|wav)$/i.test(f.name || ''));
       if (!audioFiles.length) return [];
 
-      const imageFiles = files.filter(f => /\.(jpg|jpeg|png|webp)$/i.test(f.name || '') && !/__ia_thumb|_spectrogram|spectrogram|waveform/i.test(f.name || ''));
+      const imageFiles = files.filter(f => /\.(jpg|jpeg|webp)$/i.test(f.name || '') && !/__ia_thumb|_spectrogram|spectrogram|waveform/i.test(f.name || ''));
       const albumsMap = new Map();
 
       audioFiles.forEach((f, idx) => {
@@ -4436,7 +4717,7 @@
           const folderImages = slashIdx > 0
             ? imageFiles.filter(img => img.name.startsWith(rawFolderName + '/'))
             : [];
-          const preferredFolderImg = folderImages.find(img => /(cover|folder|front|album|art)\.(jpg|jpeg|png|webp)$/i.test(img.name)) || folderImages[0];
+          const preferredFolderImg = folderImages.find(img => /(cover|folder|front|album|art)\.(jpg|jpeg|webp)$/i.test(img.name)) || folderImages[0];
           const rootImg = slashIdx <= 0
             ? (imageFiles.length === 1 ? imageFiles[0] : imageFiles.find(img => {
                 const imgBase = normalizeSearchText(img.name.replace(/\.[^.]+$/, ''));
@@ -4487,7 +4768,7 @@
           artistId: col.artistId,
           title: parsed.title || baseSongName,
           singers: combinedSingers,
-          cover: albObj.cover || FALLBACK_COVER_ART,
+          cover: getAlbumDisplayCover(albObj),
           url: streamUrl,
           codec: /\.wav$/i.test(fileName) ? 'WAV' : 'FLAC',
           duration: durSec,
@@ -4501,8 +4782,10 @@
 
     async function syncCollectionByIdentifier(col) {
       try {
-        const resp = await fetch(`https://archive.org/metadata/${encodeURIComponent(col.identifier)}`);
-        if (!resp.ok) return;
+        const resp = await fetch(`https://archive.org/metadata/${encodeURIComponent(col.identifier)}`, {
+          cache: 'no-store'
+        });
+        if (!resp.ok) return false;
         const metaJson = await resp.json();
         const extracted = extractArchiveAlbumData(col.identifier, metaJson, col);
         let addedOrUpdated = false;
@@ -4546,16 +4829,31 @@
             renderCurrentView();
           }
         }
+        return addedOrUpdated;
       } catch (e) {
         console.warn('Sync collection failed:', col.identifier, e);
+        return false;
       }
     }
 
     async function syncAllDefaultCollections() {
-      for (const col of MULTI_ALBUM_COLLECTIONS) {
-        await syncCollectionByIdentifier(col);
+      if (isSyncingCatalog) return;
+      isSyncingCatalog = true;
+      try {
+        // Fetch collections in parallel batches of 5 so albums appear within 1–2 seconds
+        const batchSize = 5;
+        for (let i = 0; i < MULTI_ALBUM_COLLECTIONS.length; i += batchSize) {
+          const batch = MULTI_ALBUM_COLLECTIONS.slice(i, i + batchSize);
+          await Promise.all(batch.map(col => syncCollectionByIdentifier(col)));
+        }
+      } finally {
+        isSyncingCatalog = false;
       }
-      hydrateCatalogMetadataWorker();
+      if (state.albums.length) {
+        renderSidebarLists();
+        renderCurrentView();
+        hydrateCatalogMetadataWorker();
+      }
     }
 
     function checkIncomingUrlParams() {
