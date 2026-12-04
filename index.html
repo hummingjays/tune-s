@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -1074,6 +1075,9 @@
     let activeAudio = audioPrimary;
     let preloadAudio = audioPreload;
     let preloadedTrackId = null;
+    let userExplicitlyPaused = false;
+    let backgroundWakeLock = null;
+    let silentKeepAliveAudio = null;
 
     let homeHeroShowcaseIds = [];
     let prevHomeHeroShowcaseIds = [];
@@ -3235,6 +3239,8 @@
       const track = getCurrentTrack();
       if (!track) return;
 
+      userExplicitlyPaused = false;
+      requestBackgroundPlaybackKeepAlive();
       saveLastPlayedTrack(track);
       recordTrackPlayStat(track);
       updatePlayerBarMetadata(track);
@@ -3249,18 +3255,20 @@
         });
       }
 
-      if (preloadedTrackId === track.id && preloadAudio && preloadAudio.src) {
-        const temp = activeAudio;
-        activeAudio = preloadAudio;
-        preloadAudio = temp;
+      // Reuse the single active HTMLAudioElement so iOS/Android lock-screen & CarPlay/Android Auto keep the active audio session alive across track transitions
+      if (preloadedTrackId === track.id && preloadAudio) {
         preloadedTrackId = null;
-      } else {
-        activeAudio.src = track.url;
       }
+      activeAudio.src = track.url;
+      activeAudio.load();
 
       activeAudio.volume = state.isMuted ? 0 : state.volume;
       if (startTime > 0) {
-        try { activeAudio.currentTime = startTime; } catch (e) {}
+        const applyStartSeek = () => {
+          try { activeAudio.currentTime = startTime; } catch (e) {}
+        };
+        if (activeAudio.readyState >= 1) applyStartSeek();
+        else activeAudio.addEventListener('loadedmetadata', applyStartSeek, { once: true });
       }
 
       const playPromise = activeAudio.play();
@@ -3269,11 +3277,22 @@
           .then(() => {
             state.isPlaying = true;
             syncPlayPauseIcons();
+            updateMediaSessionPlaybackState('playing');
             renderCurrentView();
             preloadNextTrackInQueue();
             if (!fromRemoteSync) broadcastListenTogetherPlayback('play');
           })
           .catch(() => {
+            // Retry once after metadata loads in case background network buffering delayed initial play()
+            activeAudio.addEventListener('canplay', () => {
+              if (!userExplicitlyPaused) {
+                activeAudio.play().then(() => {
+                  state.isPlaying = true;
+                  syncPlayPauseIcons();
+                  updateMediaSessionPlaybackState('playing');
+                }).catch(() => {});
+              }
+            }, { once: true });
             state.isPlaying = false;
             syncPlayPauseIcons();
             renderCurrentView();
@@ -3287,6 +3306,7 @@
         const nextTr = state.queue[nextIdx];
         if (nextTr && nextTr.url && preloadedTrackId !== nextTr.id) {
           preloadedTrackId = nextTr.id;
+          preloadAudio.muted = true;
           preloadAudio.src = nextTr.url;
           preloadAudio.load();
         }
@@ -3308,16 +3328,21 @@
         return;
       }
       if (activeAudio.paused) {
+        userExplicitlyPaused = false;
+        requestBackgroundPlaybackKeepAlive();
         activeAudio.play().then(() => {
           state.isPlaying = true;
           syncPlayPauseIcons();
+          updateMediaSessionPlaybackState('playing');
           renderCurrentView();
           broadcastListenTogetherPlayback('play', true);
         }).catch(() => {});
       } else {
+        userExplicitlyPaused = true;
         activeAudio.pause();
         state.isPlaying = false;
         syncPlayPauseIcons();
+        updateMediaSessionPlaybackState('paused');
         renderCurrentView();
         broadcastListenTogetherPlayback('pause', true);
       }
@@ -3325,6 +3350,7 @@
 
     function nextTrack() {
       if (!state.queue.length) return;
+      userExplicitlyPaused = false;
       if (state.isShuffle && state.queue.length > 1) {
         let nextIdx = state.currentIndex;
         while (nextIdx === state.currentIndex) {
@@ -3343,6 +3369,7 @@
       } else {
         state.isPlaying = false;
         syncPlayPauseIcons();
+        updateMediaSessionPlaybackState('paused');
         renderCurrentView();
       }
     }
@@ -3483,14 +3510,61 @@
 
       if ('mediaSession' in navigator) {
         try {
+          const artSrc = (track.cover && !String(track.cover).startsWith('data:'))
+            ? track.cover
+            : 'https://archive.org/services/img/ARRTamilFlac';
           navigator.mediaSession.metadata = new MediaMetadata({
             title: track.title,
-            artist: track.singers ? `${track.singers} (${track.artist})` : track.artist,
+            artist: track.singers ? `${track.singers} • ${track.artist}` : track.artist,
             album: cleanDisplayAlbumName(track.albumTitle || 'tune-S Lossless'),
-            artwork: [{ src: track.cover || FALLBACK_COVER_ART, sizes: '512x512', type: 'image/jpeg' }]
+            artwork: [
+              { src: artSrc, sizes: '96x96', type: 'image/jpeg' },
+              { src: artSrc, sizes: '128x128', type: 'image/jpeg' },
+              { src: artSrc, sizes: '192x192', type: 'image/jpeg' },
+              { src: artSrc, sizes: '256x256', type: 'image/jpeg' },
+              { src: artSrc, sizes: '384x384', type: 'image/jpeg' },
+              { src: artSrc, sizes: '512x512', type: 'image/jpeg' }
+            ]
           });
+          updateMediaSessionPlaybackState(state.isPlaying ? 'playing' : 'paused');
         } catch (e) {}
       }
+    }
+
+    function updateMediaSessionPlaybackState(playbackState) {
+      if (!('mediaSession' in navigator)) return;
+      try {
+        navigator.mediaSession.playbackState = playbackState;
+        if (activeAudio && Number.isFinite(activeAudio.duration) && activeAudio.duration > 0 && typeof navigator.mediaSession.setPositionState === 'function') {
+          navigator.mediaSession.setPositionState({
+            duration: activeAudio.duration,
+            playbackRate: activeAudio.playbackRate || 1,
+            position: Math.min(activeAudio.currentTime || 0, activeAudio.duration)
+          });
+        }
+      } catch (e) {}
+    }
+
+    function requestBackgroundPlaybackKeepAlive() {
+      // Request screen/system wake lock when supported so OS doesn't throttle background audio timers
+      if ('wakeLock' in navigator && !backgroundWakeLock) {
+        navigator.wakeLock.request('screen').then(lock => {
+          backgroundWakeLock = lock;
+          lock.addEventListener('release', () => { backgroundWakeLock = null; });
+        }).catch(() => {});
+      }
+      // Subtle silent WAV bridge keeps iOS Safari / Android Chrome / CarPlay audio focus uninterrupted between tracks
+      try {
+        if (!silentKeepAliveAudio) {
+          silentKeepAliveAudio = new Audio('data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA');
+          silentKeepAliveAudio.loop = true;
+          silentKeepAliveAudio.volume = 0.001;
+          silentKeepAliveAudio.setAttribute('playsinline', '');
+        }
+        if (silentKeepAliveAudio.paused) {
+          silentKeepAliveAudio.play().catch(() => {});
+        }
+      } catch (e) {}
     }
 
     function navigateToArtistByTrack() {
@@ -3564,10 +3638,24 @@
           s.value = pct;
           s.style.setProperty('--range-pct', `${pct}%`);
         });
+        updateMediaSessionPlaybackState(el.paused ? 'paused' : 'playing');
+      });
+
+      el.addEventListener('pause', () => {
+        if (el !== activeAudio) return;
+        // If OS/Bluetooth/CarPlay did not pause via user action and track hasn't ended, resume automatically
+        if (!userExplicitlyPaused && !el.ended && state.isPlaying) {
+          setTimeout(() => {
+            if (!userExplicitlyPaused && !el.ended && el.paused) {
+              el.play().catch(() => {});
+            }
+          }, 180);
+        }
       });
 
       el.addEventListener('ended', () => {
         if (el !== activeAudio) return;
+        userExplicitlyPaused = false;
         if (state.repeatMode === 'one') {
           el.currentTime = 0;
           el.play().catch(() => {});
@@ -3579,17 +3667,78 @@
 
     function setupMediaSessionHandlers() {
       if (!('mediaSession' in navigator)) return;
-      try {
-        navigator.mediaSession.setActionHandler('play', () => togglePlayPause());
-        navigator.mediaSession.setActionHandler('pause', () => togglePlayPause());
-        navigator.mediaSession.setActionHandler('previoustrack', () => prevTrack());
-        navigator.mediaSession.setActionHandler('nexttrack', () => nextTrack());
-      } catch (e) {}
+      const actionHandlers = [
+        ['play', () => {
+          userExplicitlyPaused = false;
+          if (activeAudio && activeAudio.paused) {
+            activeAudio.play().then(() => {
+              state.isPlaying = true;
+              syncPlayPauseIcons();
+              updateMediaSessionPlaybackState('playing');
+            }).catch(() => {});
+          }
+        }],
+        ['pause', () => {
+          userExplicitlyPaused = true;
+          if (activeAudio && !activeAudio.paused) {
+            activeAudio.pause();
+            state.isPlaying = false;
+            syncPlayPauseIcons();
+            updateMediaSessionPlaybackState('paused');
+          }
+        }],
+        ['stop', () => {
+          userExplicitlyPaused = true;
+          if (activeAudio) {
+            activeAudio.pause();
+            state.isPlaying = false;
+            syncPlayPauseIcons();
+            updateMediaSessionPlaybackState('paused');
+          }
+        }],
+        ['previoustrack', () => prevTrack()],
+        ['nexttrack', () => nextTrack()],
+        ['seekbackward', details => {
+          const skip = details?.seekOffset || 10;
+          if (activeAudio) {
+            activeAudio.currentTime = Math.max(0, (activeAudio.currentTime || 0) - skip);
+            updateMediaSessionPlaybackState(activeAudio.paused ? 'paused' : 'playing');
+          }
+        }],
+        ['seekforward', details => {
+          const skip = details?.seekOffset || 10;
+          if (activeAudio && Number.isFinite(activeAudio.duration)) {
+            activeAudio.currentTime = Math.min(activeAudio.duration, (activeAudio.currentTime || 0) + skip);
+            updateMediaSessionPlaybackState(activeAudio.paused ? 'paused' : 'playing');
+          }
+        }],
+        ['seekto', details => {
+          if (activeAudio && typeof details?.seekTime === 'number') {
+            activeAudio.currentTime = Math.max(0, details.seekTime);
+            updateMediaSessionPlaybackState(activeAudio.paused ? 'paused' : 'playing');
+          }
+        }]
+      ];
+      for (const [action, handler] of actionHandlers) {
+        try {
+          navigator.mediaSession.setActionHandler(action, handler);
+        } catch (e) {}
+      }
     }
 
     function setupBackgroundLifecycleGuards() {
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && state.isPlaying && activeAudio && activeAudio.paused) {
+        if (!userExplicitlyPaused && state.isPlaying && activeAudio) {
+          if (activeAudio.ended) {
+            nextTrack();
+          } else if (activeAudio.paused) {
+            activeAudio.play().catch(() => {});
+          }
+          requestBackgroundPlaybackKeepAlive();
+        }
+      });
+      window.addEventListener('pagehide', () => {
+        if (!userExplicitlyPaused && state.isPlaying && activeAudio && activeAudio.paused) {
           activeAudio.play().catch(() => {});
         }
       });
