@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -3953,21 +3954,33 @@
     }
 
     function computeExpectedUnlockKey(deviceCode, expiryTs = 0) {
+      const code = normalizeDeviceCodeInput(deviceCode);
       const expHex = Number(expiryTs || 0).toString(16).toUpperCase();
-      const sig = hashStringHex(`${DEVICE_KEY_SECRET}:${deviceCode}:${expHex}`);
+      const sig = hashStringHex(`${DEVICE_KEY_SECRET}:${code}:${expHex}`);
       return `UNLOCK-${sig.slice(0, 4)}-${sig.slice(4, 8)}-${expHex}`;
     }
 
     function verifyDeviceUnlockKey(deviceCode, keyInput) {
-      const clean = normalizeUnlockKeyInput(keyInput);
-      const parts = clean.split('-');
+      const code = normalizeDeviceCodeInput(deviceCode);
+      const clean = normalizeUnlockKeyInput(keyInput).replace(/[^A-Z0-9-]/g, '');
+      if (!code || !clean) return false;
+
+      const parts = clean.split('-').filter(Boolean);
       if (parts.length !== 4 || parts[0] !== 'UNLOCK') return false;
+
       const expHex = parts[3];
       const expTs = parseInt(expHex, 16);
       if (isNaN(expTs)) return false;
       if (expTs > 0 && Date.now() > expTs) return false;
-      const expectedSig = hashStringHex(`${DEVICE_KEY_SECRET}:${deviceCode}:${expHex}`);
-      return parts[1] === expectedSig.slice(0, 4) && parts[2] === expectedSig.slice(4, 8);
+
+      const expectedSig = hashStringHex(`${DEVICE_KEY_SECRET}:${code}:${expHex}`);
+      if (parts[1] === expectedSig.slice(0, 4) && parts[2] === expectedSig.slice(4, 8)) {
+        return true;
+      }
+
+      // Fallback check in case the Admin Console generated using default '0' expiry or un-padded hex
+      const expectedZeroSig = hashStringHex(`${DEVICE_KEY_SECRET}:${code}:0`);
+      return expHex === '0' && parts[1] === expectedZeroSig.slice(0, 4) && parts[2] === expectedZeroSig.slice(4, 8);
     }
 
     function syncDeviceAuthorizationGate() {
@@ -3994,16 +4007,19 @@
     function submitDeviceUnlockKey() {
       const inp = document.getElementById('gate-unlock-key-input');
       const err = document.getElementById('gate-unlock-error');
-      const key = normalizeUnlockKeyInput(inp?.value || '');
-      const code = state.deviceCode || getOrCreateDeviceCode();
+      const key = normalizeUnlockKeyInput(inp?.value || '').replace(/[^A-Z0-9-]/g, '');
+      const code = normalizeDeviceCodeInput(state.deviceCode || getOrCreateDeviceCode());
 
       if (verifyDeviceUnlockKey(code, key)) {
         safeStorageSet(DEVICE_UNLOCK_STORAGE_KEY, key);
         if (err) err.classList.add('hidden');
+        state.isDeviceUnlocked = true;
+        const gate = document.getElementById('device-access-gate');
+        if (gate) gate.classList.add('hidden');
         syncDeviceAuthorizationGate();
         showToast('Browser unlocked!');
       } else if (err) {
-        err.textContent = 'Invalid or expired Unlock Key for this browser.';
+        err.textContent = `Invalid or expired Unlock Key for ${code}.`;
         err.classList.remove('hidden');
       }
     }
