@@ -4017,9 +4017,11 @@
       if (gate) {
         if (state.isDeviceUnlocked) {
           gate.classList.add('hidden');
+          gate.setAttribute('hidden', 'true');
           gate.style.display = 'none';
         } else {
           gate.classList.remove('hidden');
+          gate.removeAttribute('hidden');
           gate.style.display = 'flex';
         }
       }
@@ -4067,26 +4069,6 @@
             : `Invalid Unlock Key for ${activeCode}. Check for extra spaces or request a fresh key from Admin.`;
           err.classList.remove('hidden');
         }
-      }
-    }
-
-    function copyGateDeviceCode() {
-      copyTextToClipboardFallback(state.deviceCode || getOrCreateDeviceCode());
-      showToast('Device Request Code copied');
-    }
-
-    function submitDeviceUnlockKey() {
-      const inp = document.getElementById('gate-unlock-key-input');
-      const err = document.getElementById('gate-unlock-error');
-      const key = (inp?.value || '').trim().toUpperCase();
-      if (verifyDeviceUnlockKey(state.deviceCode, key)) {
-        safeStorageSet(DEVICE_UNLOCK_STORAGE_KEY, key);
-        if (err) err.classList.add('hidden');
-        syncDeviceAuthorizationGate();
-        showToast('Browser unlocked');
-      } else if (err) {
-        err.textContent = 'Invalid or expired Unlock Key for this Device Request Code.';
-        err.classList.remove('hidden');
       }
     }
 
