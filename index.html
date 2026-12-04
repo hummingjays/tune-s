@@ -1045,16 +1045,23 @@
       ltIsHost: false,
       ltPeer: null,
       ltConn: null,
-      ltMqttClient: null,
+      ltMqttClients: [],
+      ltEventSource: null,
+      ltAbortController: null,
+      ltBroadcastChannel: null,
       ltClientId: '',
       ltTopic: '',
+      ltNtfyTopic: '',
       ltSeenMsgIds: new Set(),
       ltHeartbeatTimer: null,
+      ltJoinRetryTimer: null,
+      ltPartnerConnected: false,
       ltMessages: [],
       ltDisplayName: 'Listener',
       ltChatCollapsed: false,
       ltLastSyncTs: 0,
-      ltRemoteTrackData: null
+      ltRemoteTrackData: null,
+      ltPendingRemotePlayback: null
     };
 
     const audioPrimary = document.getElementById('bg-audio-engine');
@@ -3282,6 +3289,14 @@
     }
 
     function togglePlayPause() {
+      if (state.ltPendingRemotePlayback && state.ltPendingRemotePlayback.trackObj) {
+        const pending = state.ltPendingRemotePlayback;
+        const elapsed = pending.isPlaying
+          ? Math.max(0, (Date.now() - pending.receivedAt) / 1000)
+          : 0;
+        applyRemotePlaybackState(pending.trackObj, pending.targetTime + elapsed, pending.isPlaying);
+        return;
+      }
       const track = getCurrentTrack();
       if (!track) {
         continueTrackAction();
@@ -3292,14 +3307,14 @@
           state.isPlaying = true;
           syncPlayPauseIcons();
           renderCurrentView();
-          broadcastListenTogetherPlayback('play');
+          broadcastListenTogetherPlayback('play', true);
         }).catch(() => {});
       } else {
         activeAudio.pause();
         state.isPlaying = false;
         syncPlayPauseIcons();
         renderCurrentView();
-        broadcastListenTogetherPlayback('pause');
+        broadcastListenTogetherPlayback('pause', true);
       }
     }
 
@@ -4305,17 +4320,29 @@
       closeListenTogetherModal();
     }
 
+    function updateListenTogetherStatusText(text, isConnected = false) {
+      const status = document.getElementById('lt-chat-peer-status');
+      const dot = document.getElementById('lt-chat-status-dot');
+      if (status) status.textContent = text;
+      if (dot) {
+        dot.className = isConnected
+          ? 'w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0'
+          : 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0';
+      }
+    }
+
     function startListenTogetherSession(roomCode, isHost) {
       cleanupListenTogetherConnections();
-      const cleanRoom = String(roomCode || '').trim().toUpperCase();
+      const cleanRoom = String(roomCode || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
       state.ltRoomCode = cleanRoom;
       state.ltIsHost = Boolean(isHost);
       state.ltSeenMsgIds = new Set();
+      state.ltPartnerConnected = false;
+      state.ltPendingRemotePlayback = null;
       state.ltMessages = [{ sender: 'System', text: `Joined room ${cleanRoom}`, system: true }];
 
       const dock = document.getElementById('listen-together-chat-dock');
       const badge = document.getElementById('lt-chat-room-badge');
-      const status = document.getElementById('lt-chat-peer-status');
       const pill = document.getElementById('sidebar-lt-live-pill');
       const dot = document.getElementById('header-lt-dot');
       if (dock) {
@@ -4323,58 +4350,88 @@
         dock.classList.add('flex');
       }
       if (badge) badge.textContent = cleanRoom;
-      if (status) status.textContent = isHost ? 'Connecting live room...' : 'Joining watch party...';
+      updateListenTogetherStatusText(isHost ? 'Starting watch party...' : 'Joining host room...', false);
       if (pill) pill.classList.remove('hidden');
       if (dot) dot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
       renderListenTogetherMessages();
 
       const clientId = getOrCreateLtClientId();
-      const topic = `tunes-lossless/watchparty/v2/${cleanRoom}`;
+      const roomSlug = cleanRoom.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const topic = `tunes/watchparty/v4/${roomSlug}`;
+      const ntfyTopic = `tunes-s2-wp-${roomSlug}-${hashStringHex(cleanRoom).toLowerCase()}`;
       state.ltTopic = topic;
+      state.ltNtfyTopic = ntfyTopic;
 
-      // Primary Realtime Transport: Public WSS MQTT Broker for instant (<100ms) cross-mobile chat & second-level clock sync
-      if (typeof mqtt !== 'undefined') {
+      const announcePresenceAndSync = () => {
+        if (!state.ltRoomCode) return;
+        if (!state.ltPartnerConnected) {
+          updateListenTogetherStatusText(
+            isHost ? 'Room live • Share invite link with friend' : 'Connected • Requesting host song...',
+            true
+          );
+        }
+        publishListenTogetherPacket({
+          type: 'presence',
+          action: 'join',
+          sender: state.ltDisplayName,
+          isHost: state.ltIsHost
+        });
+        if (!isHost) {
+          publishListenTogetherPacket({ type: 'sync-request', sender: state.ltDisplayName });
+        } else if (getCurrentTrack()) {
+          broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
+        }
+      };
+
+      // Transport 1: Same-browser BroadcastChannel
+      if (typeof BroadcastChannel !== 'undefined') {
         try {
-          const client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
-            clientId: `${clientId}-${Math.random().toString(36).slice(2, 6)}`,
-            clean: true,
-            connectTimeout: 8000,
-            reconnectPeriod: 2000
-          });
-          state.ltMqttClient = client;
-
-          client.on('connect', () => {
-            client.subscribe(topic, { qos: 0 }, () => {
-              const st = document.getElementById('lt-chat-peer-status');
-              if (st) st.textContent = isHost ? 'Room live • Share invite link with friend' : 'Connected • Syncing with host...';
-              publishListenTogetherPacket({
-                type: 'presence',
-                action: 'join',
-                sender: state.ltDisplayName,
-                isHost: state.ltIsHost
-              });
-              if (!isHost) {
-                publishListenTogetherPacket({ type: 'sync-request', sender: state.ltDisplayName });
-              } else {
-                broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
-              }
-            });
-          });
-
-          client.on('message', (t, payloadBuf) => {
-            if (t !== topic) return;
-            try {
-              const pkt = JSON.parse(payloadBuf.toString());
-              handleIncomingListenTogetherPacket(pkt);
-            } catch (e) {}
-          });
+          const bc = new BroadcastChannel(topic);
+          bc.onmessage = ev => handleIncomingListenTogetherPacket(ev.data);
+          state.ltBroadcastChannel = bc;
         } catch (e) {}
       }
 
-      // Secondary P2P Transport: PeerJS with Google STUN servers as redundant peer channel
+      // Transport 2: HTTPS Chunked JSON Stream via ntfy.sh (works across all mobile carriers & networks)
+      startNtfyJsonStream(ntfyTopic, () => {
+        announcePresenceAndSync();
+      });
+
+      // Transport 3: Dual Redundant WSS MQTT Brokers (EMQX + HiveMQ)
+      if (typeof mqtt !== 'undefined') {
+        const brokers = [
+          'wss://broker.emqx.io:8084/mqtt',
+          'wss://broker.hivemq.com:8884/mqtt'
+        ];
+        brokers.forEach((brokerUrl, idx) => {
+          try {
+            const client = mqtt.connect(brokerUrl, {
+              clientId: `${clientId}-m${idx}-${Math.random().toString(36).slice(2, 6)}`,
+              clean: true,
+              connectTimeout: 8000,
+              reconnectPeriod: 2000
+            });
+            state.ltMqttClients.push(client);
+            client.on('connect', () => {
+              client.subscribe(topic, { qos: 0 }, () => {
+                announcePresenceAndSync();
+              });
+            });
+            client.on('message', (t, payloadBuf) => {
+              if (t !== topic) return;
+              try {
+                const pkt = JSON.parse(payloadBuf.toString());
+                handleIncomingListenTogetherPacket(pkt);
+              } catch (e) {}
+            });
+          } catch (e) {}
+        });
+      }
+
+      // Transport 4: PeerJS direct WebRTC channel
       if (typeof Peer !== 'undefined') {
         try {
-          const peerId = isHost ? `tunes-room-${cleanRoom.toLowerCase()}` : undefined;
+          const peerId = isHost ? `tunes-wp-${roomSlug}` : undefined;
           const peer = new Peer(peerId, {
             config: {
               iceServers: [
@@ -4386,7 +4443,7 @@
           state.ltPeer = peer;
           peer.on('open', () => {
             if (!isHost) {
-              const conn = peer.connect(`tunes-room-${cleanRoom.toLowerCase()}`, { reliable: true });
+              const conn = peer.connect(`tunes-wp-${roomSlug}`, { reliable: true });
               bindListenTogetherConnection(conn);
             }
           });
@@ -4394,7 +4451,20 @@
         } catch (e) {}
       }
 
-      // Continuous 2-second precision clock heartbeat from Host to keep playback locked to the exact second
+      // Guest actively requests host state every 2.5s until partner responds
+      if (!isHost) {
+        if (state.ltJoinRetryTimer) clearInterval(state.ltJoinRetryTimer);
+        state.ltJoinRetryTimer = setInterval(() => {
+          if (!state.ltRoomCode || state.ltPartnerConnected) {
+            clearInterval(state.ltJoinRetryTimer);
+            state.ltJoinRetryTimer = null;
+            return;
+          }
+          publishListenTogetherPacket({ type: 'sync-request', sender: state.ltDisplayName });
+        }, 2500);
+      }
+
+      // Host broadcasts precision playback timestamp every 2s
       if (state.ltHeartbeatTimer) clearInterval(state.ltHeartbeatTimer);
       state.ltHeartbeatTimer = setInterval(() => {
         if (!state.ltRoomCode) return;
@@ -4402,6 +4472,58 @@
           broadcastListenTogetherPlayback(state.isPlaying ? 'heartbeat-play' : 'heartbeat-pause', true);
         }
       }, 2000);
+    }
+
+    async function startNtfyJsonStream(ntfyTopic, onConnected) {
+      if (!ntfyTopic) return;
+      if (state.ltAbortController) {
+        try { state.ltAbortController.abort(); } catch (e) {}
+      }
+      const controller = new AbortController();
+      state.ltAbortController = controller;
+
+      const connectLoop = async () => {
+        while (state.ltRoomCode && !controller.signal.aborted) {
+          try {
+            const resp = await fetch(`https://ntfy.sh/${encodeURIComponent(ntfyTopic)}/json?since=10s`, {
+              signal: controller.signal,
+              cache: 'no-store'
+            });
+            if (!resp.ok || !resp.body) {
+              await new Promise(r => setTimeout(r, 2000));
+              continue;
+            }
+            if (onConnected) onConnected();
+
+            const reader = resp.body.getReader();
+            const decoder = new TextDecoder('utf-8');
+            let buffer = '';
+
+            while (state.ltRoomCode && !controller.signal.aborted) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split('\n');
+              buffer = lines.pop() || '';
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed) continue;
+                try {
+                  const envelope = JSON.parse(trimmed);
+                  if (envelope && envelope.event === 'message' && envelope.message) {
+                    const pkt = JSON.parse(envelope.message);
+                    handleIncomingListenTogetherPacket(pkt);
+                  }
+                } catch (e) {}
+              }
+            }
+          } catch (e) {
+            if (controller.signal.aborted) return;
+            await new Promise(r => setTimeout(r, 2000));
+          }
+        }
+      };
+      connectLoop();
     }
 
     function publishListenTogetherPacket(packet) {
@@ -4415,16 +4537,31 @@
         sentAt: Date.now()
       };
       state.ltSeenMsgIds.add(msgId);
+      const serialized = JSON.stringify(fullPacket);
 
-      if (state.ltMqttClient && state.ltMqttClient.connected && state.ltTopic) {
-        try {
-          state.ltMqttClient.publish(state.ltTopic, JSON.stringify(fullPacket), { qos: 0 });
-        } catch (e) {}
+      if (state.ltBroadcastChannel) {
+        try { state.ltBroadcastChannel.postMessage(fullPacket); } catch (e) {}
+      }
+      if (Array.isArray(state.ltMqttClients)) {
+        state.ltMqttClients.forEach(client => {
+          if (client && client.connected && state.ltTopic) {
+            try { client.publish(state.ltTopic, serialized, { qos: 0 }); } catch (e) {}
+          }
+        });
       }
       if (state.ltConn && state.ltConn.open) {
-        try {
-          state.ltConn.send(fullPacket);
-        } catch (e) {}
+        try { state.ltConn.send(fullPacket); } catch (e) {}
+      }
+
+      // Always send chat, reactions, presence, and explicit play/pause/seek over HTTPS POST to ntfy.sh
+      const isHeartbeat = String(packet.action || '').startsWith('heartbeat');
+      const anyMqttConnected = Array.isArray(state.ltMqttClients) && state.ltMqttClients.some(c => c && c.connected);
+      if (state.ltNtfyTopic && (!isHeartbeat || !anyMqttConnected)) {
+        fetch(`https://ntfy.sh/${encodeURIComponent(state.ltNtfyTopic)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          body: serialized
+        }).catch(() => {});
       }
     }
 
@@ -4432,17 +4569,77 @@
       if (!conn) return;
       state.ltConn = conn;
       conn.on('open', () => {
-        const status = document.getElementById('lt-chat-peer-status');
-        if (status) status.textContent = 'Friend connected • Live Sync Active';
+        state.ltPartnerConnected = true;
+        updateListenTogetherStatusText('Friend connected • Live Sync Active', true);
         publishListenTogetherPacket({
           type: 'presence',
           action: 'join',
           sender: state.ltDisplayName,
           isHost: state.ltIsHost
         });
-        if (state.ltIsHost) broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
+        if (state.ltIsHost && getCurrentTrack()) {
+          broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
+        }
       });
       conn.on('data', data => handleIncomingListenTogetherPacket(data));
+    }
+
+    function applyRemotePlaybackState(trackObj, targetTime, shouldPlay) {
+      if (!trackObj || !trackObj.url) return;
+      state.ltPendingRemotePlayback = null;
+      const cur = getCurrentTrack();
+      const isSameTrack = Boolean(cur && cur.id === trackObj.id);
+
+      if (!isSameTrack) {
+        state.queue = [trackObj];
+        state.currentIndex = 0;
+        saveLastPlayedTrack(trackObj);
+        updatePlayerBarMetadata(trackObj);
+        renderQueueDrawer();
+        activeAudio.src = trackObj.url;
+        activeAudio.volume = state.isMuted ? 0 : state.volume;
+        const setInitialSeek = () => {
+          if (targetTime > 0 && Number.isFinite(targetTime)) {
+            try { activeAudio.currentTime = targetTime; } catch (e) {}
+          }
+        };
+        if (activeAudio.readyState >= 1) {
+          setInitialSeek();
+        } else {
+          activeAudio.addEventListener('loadedmetadata', setInitialSeek, { once: true });
+        }
+      } else if (activeAudio) {
+        const drift = Math.abs((activeAudio.currentTime || 0) - targetTime);
+        if (drift > 0.45 && Number.isFinite(targetTime)) {
+          try { activeAudio.currentTime = targetTime; } catch (e) {}
+        }
+      }
+
+      if (shouldPlay) {
+        if (activeAudio.paused) {
+          activeAudio.play().then(() => {
+            state.isPlaying = true;
+            syncPlayPauseIcons();
+            renderCurrentView();
+          }).catch(() => {
+            state.isPlaying = false;
+            syncPlayPauseIcons();
+            state.ltPendingRemotePlayback = {
+              trackObj,
+              targetTime,
+              isPlaying: true,
+              receivedAt: Date.now()
+            };
+            updateListenTogetherStatusText('Tap Play ▶ once to start synced audio', true);
+            showToast('Tap Play ▶ once to start synced audio');
+          });
+        }
+      } else if (!activeAudio.paused) {
+        activeAudio.pause();
+        state.isPlaying = false;
+        syncPlayPauseIcons();
+        renderCurrentView();
+      }
     }
 
     function handleIncomingListenTogetherPacket(data) {
@@ -4451,33 +4648,46 @@
       if (data.msgId) {
         if (state.ltSeenMsgIds.has(data.msgId)) return;
         state.ltSeenMsgIds.add(data.msgId);
-        if (state.ltSeenMsgIds.size > 400) {
+        if (state.ltSeenMsgIds.size > 600) {
           const first = state.ltSeenMsgIds.values().next().value;
           state.ltSeenMsgIds.delete(first);
         }
       }
 
+      state.ltPartnerConnected = true;
+
       if (data.type === 'presence' && data.action === 'join') {
-        const status = document.getElementById('lt-chat-peer-status');
-        if (status) status.textContent = `${data.sender || 'Friend'} connected • Live Sync Active`;
+        updateListenTogetherStatusText(`${data.sender || 'Friend'} connected • Live Sync Active`, true);
         state.ltMessages.push({ sender: 'System', text: `${data.sender || 'Friend'} joined the room`, system: true });
         renderListenTogetherMessages();
-        if (state.ltIsHost) {
+        // Acknowledge back so the newcomer immediately sees us as connected
+        publishListenTogetherPacket({
+          type: 'presence',
+          action: 'ack',
+          sender: state.ltDisplayName,
+          isHost: state.ltIsHost
+        });
+        if (state.ltIsHost && getCurrentTrack()) {
           broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
         }
         return;
       }
 
+      if (data.type === 'presence' && data.action === 'ack') {
+        updateListenTogetherStatusText(`${data.sender || 'Friend'} connected • Live Sync Active`, true);
+        return;
+      }
+
       if (data.type === 'sync-request') {
-        if (state.ltIsHost || getCurrentTrack()) {
+        updateListenTogetherStatusText(`${data.sender || 'Friend'} connected • Live Sync Active`, true);
+        if (state.ltIsHost && getCurrentTrack()) {
           broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
         }
         return;
       }
 
       if (data.type === 'chat') {
-        const status = document.getElementById('lt-chat-peer-status');
-        if (status && data.sender) status.textContent = `${data.sender} connected • Live Sync Active`;
+        updateListenTogetherStatusText(`${data.sender || 'Friend'} connected • Live Sync Active`, true);
         state.ltMessages.push({
           sender: data.sender || 'Friend',
           text: data.text || '',
@@ -4493,57 +4703,19 @@
       }
 
       if (data.type === 'playback' && data.trackId) {
-        const status = document.getElementById('lt-chat-peer-status');
-        if (status) status.textContent = `Synced with ${data.sender || 'Partner'} • Live`;
+        if (!state.ltPendingRemotePlayback) {
+          updateListenTogetherStatusText(`Synced with ${data.sender || 'Host'} • Live`, true);
+        }
 
-        // Compensate for one-way network transit delay so both devices play the exact same millisecond
-        const transitSec = (!data.action.includes('pause') && data.sentAt)
-          ? Math.max(0, Math.min(3, (Date.now() - Number(data.sentAt)) / 1000))
+        const shouldPlay = !String(data.action || '').includes('pause');
+        const transitSec = (shouldPlay && data.sentAt)
+          ? Math.max(0, Math.min(4, (Date.now() - Number(data.sentAt)) / 1000))
           : 0;
         const targetTime = Math.max(0, Number(data.time || 0) + transitSec);
-        const shouldPlay = !String(data.action || '').includes('pause');
-
         const localTrack = findTrackById(data.trackId) || data.trackSnapshot;
         if (!localTrack) return;
 
-        const cur = getCurrentTrack();
-        const isSameTrack = Boolean(cur && cur.id === localTrack.id);
-
-        if (!isSameTrack) {
-          playTrackFromList([localTrack], 0, targetTime, true);
-          if (!shouldPlay && activeAudio) {
-            activeAudio.pause();
-            state.isPlaying = false;
-            syncPlayPauseIcons();
-            renderCurrentView();
-          }
-          return;
-        }
-
-        // Same track is already loaded: enforce exact play/pause state and tight second-level drift correction
-        if (activeAudio) {
-          const drift = Math.abs((activeAudio.currentTime || 0) - targetTime);
-          const isHeartbeat = String(data.action || '').startsWith('heartbeat');
-          const tolerance = isHeartbeat ? 0.65 : 0.25;
-          if (drift > tolerance && Number.isFinite(targetTime)) {
-            try { activeAudio.currentTime = targetTime; } catch (e) {}
-          }
-
-          if (shouldPlay && activeAudio.paused) {
-            activeAudio.play().then(() => {
-              state.isPlaying = true;
-              syncPlayPauseIcons();
-              renderCurrentView();
-            }).catch(() => {
-              showToast('Tap Play once to enable synced audio');
-            });
-          } else if (!shouldPlay && !activeAudio.paused) {
-            activeAudio.pause();
-            state.isPlaying = false;
-            syncPlayPauseIcons();
-            renderCurrentView();
-          }
-        }
+        applyRemotePlaybackState(localTrack, targetTime, shouldPlay);
       }
     }
 
@@ -4579,13 +4751,21 @@
     }
 
     function requestManualResync() {
+      if (state.ltPendingRemotePlayback && state.ltPendingRemotePlayback.trackObj) {
+        const pending = state.ltPendingRemotePlayback;
+        const elapsed = pending.isPlaying
+          ? Math.max(0, (Date.now() - pending.receivedAt) / 1000)
+          : 0;
+        applyRemotePlaybackState(pending.trackObj, pending.targetTime + elapsed, pending.isPlaying);
+        showToast('Audio unlocked & synced!');
+        return;
+      }
       if (state.ltIsHost) {
         broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
       } else {
         publishListenTogetherPacket({ type: 'sync-request', sender: state.ltDisplayName });
-        if (getCurrentTrack()) broadcastListenTogetherPlayback(state.isPlaying ? 'play' : 'pause', true);
       }
-      showToast('Synced playback');
+      showToast('Syncing playback...');
     }
 
     function sendListenTogetherMessage() {
@@ -4666,15 +4846,35 @@
         clearInterval(state.ltHeartbeatTimer);
         state.ltHeartbeatTimer = null;
       }
-      if (state.ltMqttClient) {
-        try { state.ltMqttClient.end(true); } catch (e) {}
-        state.ltMqttClient = null;
+      if (state.ltJoinRetryTimer) {
+        clearInterval(state.ltJoinRetryTimer);
+        state.ltJoinRetryTimer = null;
+      }
+      if (state.ltBroadcastChannel) {
+        try { state.ltBroadcastChannel.close(); } catch (e) {}
+        state.ltBroadcastChannel = null;
+      }
+      if (state.ltAbortController) {
+        try { state.ltAbortController.abort(); } catch (e) {}
+        state.ltAbortController = null;
+      }
+      if (state.ltEventSource) {
+        try { state.ltEventSource.close(); } catch (e) {}
+        state.ltEventSource = null;
+      }
+      if (Array.isArray(state.ltMqttClients)) {
+        state.ltMqttClients.forEach(c => {
+          try { c.end(true); } catch (e) {}
+        });
+        state.ltMqttClients = [];
       }
       if (state.ltPeer) {
         try { state.ltPeer.destroy(); } catch (e) {}
         state.ltPeer = null;
       }
       state.ltConn = null;
+      state.ltPartnerConnected = false;
+      state.ltPendingRemotePlayback = null;
     }
 
     function leaveListenTogetherRoom() {
